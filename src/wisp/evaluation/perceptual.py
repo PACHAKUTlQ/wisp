@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from pathlib import Path
+from zipfile import is_zipfile
 
 import numpy as np
 import torch
@@ -9,11 +11,21 @@ from PIL import Image
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from wisp.io import digest
+
 
 def load(p: Path) -> dict[str, Tensor]:
-    """Read a tensor-only perceptual checkpoint onto the CPU."""
+    """Load perceptual weights, including verified legacy checkpoints."""
 
-    return torch.load(p, weights_only=True, map_location="cpu")
+    if is_zipfile(p):
+        return torch.load(p, weights_only=True, map_location="cpu")
+
+    manifest = json.loads((p.parent.parent / "manifest.json").read_text(encoding="utf-8"))
+
+    if p.name != "lps.pth" or manifest.get(f"models/{p.name}") != digest(p):
+        raise ValueError(f"Unverified legacy checkpoint: {p}")
+
+    return torch.load(p, weights_only=False, map_location="cpu")
 
 
 def to_input(im: Image.Image) -> Tensor:
