@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from functools import cached_property
 from pathlib import Path
+from zipfile import is_zipfile
 
 import numpy as np
 import torch
@@ -27,10 +28,19 @@ BASE_SHA = "af74235d4ec4485c425bb6de93354d0a3abfc6f060cac350c2a7ea3dbd65e0ca"
 DETECTOR_SHA = "fc266e953d2b302cdcbb9ae66f71f6b0d4649928bf02dc573961e361e4918926"
 
 
-def load_weights[M: nn.Module](module: M, path: Path) -> M:
-    """Load a tensor-only CPU checkpoint, requiring an exact match for all keys and shapes."""
+def load_weights[M: nn.Module](
+    module: M,
+    path: Path,
+    *,
+    allow_legacy: bool = False,
+) -> M:
+    """Load checkpoint tensors onto the CPU and strictly validate model parameters."""
 
-    state = torch.load(path, map_location="cpu", weights_only=True)
+    state = torch.load(
+        path,
+        map_location="cpu",
+        weights_only=not (allow_legacy and not is_zipfile(path)),
+    )
     module.load_state_dict(state, strict=True)
 
     return module.eval().requires_grad_(False)
@@ -87,7 +97,7 @@ class Models:
             box_detections_per_img=24,
         )
 
-        return load_weights(detector, path)
+        return load_weights(detector, path, allow_legacy=True)
 
     @cached_property
     def prior(self) -> Prior:
