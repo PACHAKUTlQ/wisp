@@ -1,0 +1,28 @@
+{
+  "assets": "assets",
+  "runs": "runs",
+  "threads": 1,
+  "budget": 1000,
+  "passes": 2,
+  "contour_share": 0.36,
+  "training": {
+    "seed": 6724,
+    "epochs": 1,
+    "lr_scale": 0.25,
+    "people": 1.0,
+    "extra_fake": 0.0,
+    "extra_miss": 0.0,
+    "all_rates": false,
+    "checkpoint_interval": 10,
+    "contour_seed": 6733,
+    "crop_seed": 108,
+    "contour_steps": 850,
+    "contour_lr": 0.0032,
+    "rates": {
+      "sampler": 0.00018, "mass": 0.00042, "quant": 0.00046,
+      "send": 0.00048, "score": 0.0019, "book": 0.00074,
+      "a7": 0.00043, "a17": 0.00043, "head": 0.00048,
+      "mod": 0.002, "pose": 0.0017, "gates": 0.0011, "pixels": 0.0012
+    }
+  }
+}

@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+
+from wisp.coding.framing import CAPACITY
+from wisp.config import Config
+
+
+def parser() -> argparse.ArgumentParser:
+    """Build the single command surface without loading Torch or any image assets."""
+
+    root = argparse.ArgumentParser(
+        prog="wisp", description="Encode, decode and train low-rate image models."
+    )
+    root.add_argument("--config", type=Path, default=Path("config.json"))
+    commands = root.add_subparsers(dest="command", required=True)
+    commands.add_parser("check", help="Check all migrated assets and archived packets.")
+    for name, description in (
+        ("send", "Encode a photo into one packet."),
+        ("compat-send", "Compare compatible and current encoders before choosing a packet."),
+        ("recv", "Recover an RGB image and its error map."),
+        ("inspect", "Extract packet metadata and spatial overlays."),
+    ):
+        codec = commands.add_parser(name, help=description)
+        codec.add_argument("input", type=Path)
+        codec.add_argument("output", type=Path)
+        codec.add_argument("--session", type=int, required=True)
+        codec.add_argument(
+            "--budget",
+            type=int,
+            choices=tuple(CAPACITY),
+            help="Defaults to the configured budget for sending and file size for receiving.",
+        )
+        codec.add_argument(
+            "--run", help="Use a named training run instead of the released weights."
+        )
+    for name, description in (
+        ("replay", "Train from the original initialization and compare weights."),
+        ("rebuild", "Recreate the training caches before replay."),
+        ("tune", "Fine-tune the released model in a new run."),
+        ("resume", "Continue a saved fine-tuning run."),
+    ):
+        command = commands.add_parser(name, help=description)
+        command.add_argument("run")
+        if name == "tune":
+            command.add_argument(
+                "--extra", type=Path, help="Training CSV with path, event and split columns."
+            )
+        if name in {"tune", "resume"}:
+            command.add_argument("--limit", type=int, help="Cumulative optimizer step limit.")
+    for name in ("validate", "feedback"):
+        validation = commands.add_parser(
+            name,
+            help="Score development photos "
+            + ("with packet refinement." if name == "feedback" else "before refinement."),
+        )
+        validation.add_argument("--run")
+    for name in ("archive", "compare"):
+        evaluation = commands.add_parser(
+            name,
+            help="Score archived packets."
+            if name == "archive"
+            else "Encode, independently decode and score photos.",
+        )
+        selection = evaluation.add_mutually_exclusive_group()
+        selection.add_argument("--ids", nargs="+", default=["y06"])
+        selection.add_argument("--all", action="store_true")
+        evaluation.add_argument("--budgets", nargs="+", type=int, choices=tuple(CAPACITY))
+        if name == "compare":
+            evaluation.add_argument("--run")
+            evaluation.add_argument("--compatible", action="store_true")
+    pairs = commands.add_parser(
+        "pairs", help="Compare a score table with matched historical results."
+    )
+    pairs.add_argument("table", type=Path)
+    pairs.add_argument("--seed", type=int, default=676743)
+    pairs.add_argument("--repetitions", type=int, default=5000)
+
+    return root
+
+
+def picture_command(config: Config, args: argparse.Namespace) -> Path:
+    """Run a file operation using the same codec as the in-memory API."""
+
+    from PIL import Image
+
+    from wisp.coding.codec import Codec
+    from wisp.coding.inspection import inspect
+    from wisp.io import staged
+
+    codec = Codec(config, args.run)
+    source: Path = args.input
+    output: Path = args.output
+    if source.resolve() == output.resolve():
+        raise ValueError("Input and output must differ.")
+    if args.command in {"send", "compat-send"}:
+        with Image.open(source) as image:
+            wire = codec.encode(
+                image, args.session, budget=args.budget, compatible=args.command == "compat-send"
+            )
+        with staged(output) as target:
+            target.write_bytes(wire)
+    else:
+        wire = source.read_bytes()
+        if args.command == "inspect":
+            picture = codec.inspect(wire, args.session, budget=args.budget)
+
+            return inspect(codec.models, picture, args.budget or len(wire), output)
+        result = codec.decode(wire, args.session, budget=args.budget)
+        with staged(output) as target:
+            result.image.save(target, format="PNG")
+        with staged(Path(str(output) + ".risk.png")) as target:
+            result.risk.save(target, format="PNG")
+
+    return output
+
+
+def dispatch(config: Config, args: argparse.Namespace) -> Path | str:
+    """Route each command to its implementation, leaving argument parsing outside library code."""
+
+    match args.command:
+        case "send" | "recv" | "inspect" | "compat-send":
+            return picture_command(config, args)
+        case "check":
+            from wisp.evaluation.archive import check
+
+            return json.dumps(check(config))
+        case "tune" | "resume" | "replay" | "rebuild":
+            from wisp.training.engine import train
+
+            return train(
+                config,
+                args.run,
+                args.command,
+                extra=getattr(args, "extra", None),
+                limit=getattr(args, "limit", None),
+            )
+        case "validate" | "feedback":
+            from wisp.evaluation.development import validate
+
+            return validate(config, args.run, feedback=args.command == "feedback")
+        case "archive" | "compare":
+            from wisp.evaluation.comparison import compare
+
+            return compare(
+                config,
+                getattr(args, "run", None),
+                archive=args.command == "archive",
+                ids=None if args.all else args.ids,
+                budgets=args.budgets,
+                compatible=getattr(args, "compatible", False),
+            )
+        case "pairs":
+            from wisp.evaluation.pairs import paired
+
+            return paired(config.assets, args.table, args.seed, args.repetitions)
+        case _:
+            raise ValueError(f"Unknown operation {args.command!r}.")
+
+
+def main() -> None:
+    """Apply the CPU profile before importing numerical libraries and print the result location."""
+
+    interface = parser()
+    args = interface.parse_args()
+    try:
+        config = Config.load(args.config)
+        for key in (
+            "OMP_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+        ):
+            os.environ[key] = str(config.threads)
+        import torch
+
+        torch.set_num_threads(config.threads)
+        print(dispatch(config, args))
+    except (OSError, ValueError, KeyError) as error:
+        interface.error(str(error))
