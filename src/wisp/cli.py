@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
 from wisp.coding.framing import CAPACITY
@@ -16,6 +17,11 @@ def parser() -> argparse.ArgumentParser:
         prog="wisp", description="Encode, decode and train low-rate image models."
     )
     root.add_argument("--config", type=Path, default=Path("config.json"))
+    root.add_argument(
+        "--device",
+        default=os.environ.get("WISP_DEVICE", "auto"),
+        help="Execution device: auto, cpu, cuda or cuda:N.",
+    )
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="Check all migrated assets and archived packets.")
     for name, description in (
@@ -162,12 +168,16 @@ def dispatch(config: Config, args: argparse.Namespace) -> Path | str:
 
 
 def main() -> None:
-    """Apply the CPU profile before importing numerical libraries and print the result location."""
+    """Configure execution before importing numerical libraries."""
 
     interface = parser()
     args = interface.parse_args()
     try:
         config = Config.load(args.config)
+        device = args.device
+        if args.command in {"check", "pairs", "archive"}:
+            device = "cpu"
+        os.environ["WISP_DEVICE"] = device
         for key in (
             "OMP_NUM_THREADS",
             "OPENBLAS_NUM_THREADS",
@@ -177,7 +187,10 @@ def main() -> None:
             os.environ[key] = str(config.threads)
         import torch
 
+        from wisp.device import describe_device
+
         torch.set_num_threads(config.threads)
+        print(describe_device(), file=sys.stderr, flush=True)
         print(dispatch(config, args))
     except (OSError, ValueError, KeyError) as error:
         interface.error(str(error))

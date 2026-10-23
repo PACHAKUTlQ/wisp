@@ -131,7 +131,7 @@ def measure_calibration(models: Models, ref: Tensor, p: Tensor) -> bytes:
     lab, _ = select_calibration(
         predict_calibration(models, p, curve), ref, calibration_shape((p.size(-2), p.size(-1)))
     )
-    bins = lab.flatten()
+    bins = lab.detach().cpu().flatten()
 
     return curve + bytes(
         (F.pad(bins, (0, -len(bins) % 4)).view(-1, 4) @ torch.tensor([64, 16, 4, 1])).tolist()
@@ -142,7 +142,7 @@ def apply_calibration(models: Models, p: Tensor, buf: bytes, strength: float = 0
     """Decode the spatial choices and interpolate the response weights."""
 
     shape = calibration_shape((p.size(-2), p.size(-1)))
-    lab = torch.tensor([v >> s & 3 for v in buf[4:] for s in (6, 4, 2, 0)])[
+    lab = torch.tensor([v >> s & 3 for v in buf[4:] for s in (6, 4, 2, 0)], device=p.device)[
         : math.prod(shape)
     ].reshape(1, *shape)
     sel = F.one_hot(lab, 4).permute(0, 3, 1, 2).float()
@@ -171,7 +171,7 @@ def adjusted(models: Models, p: Tensor, cal: bytes, pol: int, geo: bytes) -> Ten
     ).clamp(0, 1)
 
 
-LEVELS = torch.tensor([0.62, 0.825, 1.0, 1.17])
+LEVELS = (0.62, 0.825, 1.0, 1.17)
 
 
 def basic_adjust(x: Tensor, buf: bytes, frac: float = 0.86) -> Tensor:
@@ -179,11 +179,11 @@ def basic_adjust(x: Tensor, buf: bytes, frac: float = 0.86) -> Tensor:
 
     base = restore(x, buf[:4], frac)
     log = calibration_shape((x.size(-2), x.size(-1)))
-    grid = torch.tensor([j >> a & 3 for j in buf[4:] for a in (6, 4, 2, 0)])[
+    grid = torch.tensor([j >> a & 3 for j in buf[4:] for a in (6, 4, 2, 0)], device=x.device)[
         : math.prod(log)
     ].reshape(1, 1, *log)
     relative = F.interpolate(
-        LEVELS[grid], (x.size(-2), x.size(-1)), mode="bilinear", align_corners=False
+        x.new_tensor(LEVELS)[grid], (x.size(-2), x.size(-1)), mode="bilinear", align_corners=False
     )
     y = luminance(base)
 

@@ -55,7 +55,7 @@ def visual(models: Models, x: Tensor, src: Tensor) -> Tensor:
     """Accumulate differences between normalized sender features at four depths."""
 
     v = torch.cat([x, src])
-    v = (v - torch.tensor([0.485, 0.456, 0.406])[None, :, None, None]) / 0.226
+    v = (v - v.new_tensor([0.485, 0.456, 0.406])[None, :, None, None]) / 0.226
     total = x.new_zeros(())
     for j, op in enumerate(models.judge.features):
         v = op(v)

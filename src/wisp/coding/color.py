@@ -106,7 +106,7 @@ def signal(ref: Tensor, x: Tensor) -> bytes:
 
     ratio = (powers(ref) + 0.002) / (powers(x) + 0.002)
     offset = (ref - x).mean((0, 2, 3)) * 255
-    z = (ratio - 1) / torch.tensor([0.0625, 0.05, 0.042, 0.025, 0.038])
+    z = (ratio - 1) / ratio.new_tensor([0.0625, 0.05, 0.042, 0.025, 0.038])
     quant = (torch.cat([z, offset]) + 6).round().clamp(0, 15).byte()
 
     return bytes((quant[::2] * 16 + quant[1::2]).tolist())
@@ -115,10 +115,10 @@ def signal(ref: Tensor, x: Tensor) -> bytes:
 def restore(x: Tensor, data: bytes, amp: float = 1.0) -> Tensor:
     """Reconstruct chroma, brightness and band gains from the four global bytes."""
 
-    a = torch.tensor([j for i in data for j in (i // 16, i % 16)]).float() - 6
+    a = x.new_tensor([j for i in data for j in (i // 16, i % 16)]) - 6
     y = luminance(x)
     col = x - y
-    bits = a[:4] * torch.tensor([0.069, 0.036, 0.034, 0.028])
+    bits = a[:4] * x.new_tensor([0.069, 0.036, 0.034, 0.028])
     delta = (bits.view(4, 1, 1, 1, 1) * pyramid(y)).sum(0)
 
     return (

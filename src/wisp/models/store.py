@@ -13,6 +13,7 @@ from torch.nn import functional as F
 
 from wisp.coding.sampling import DensityPredictor
 from wisp.config import Config
+from wisp.device import DEVICE
 from wisp.io import digest
 from wisp.types import Projection
 
@@ -43,7 +44,7 @@ def load_weights[M: nn.Module](
     )
     module.load_state_dict(state, strict=True)
 
-    return module.eval().requires_grad_(False)
+    return module.eval().requires_grad_(False).to(DEVICE)
 
 
 class Models:
@@ -75,6 +76,7 @@ class Models:
             {key.removeprefix("net."): v for key, v in state.items()}, strict=True, assign=True
         )
         model.requires_grad_(False)
+        model.to(DEVICE)
         model.cache_condition()
 
         return model.eval().to(memory_format=torch.channels_last)
@@ -145,20 +147,20 @@ class Models:
     def judge(self) -> Perceptual:
         """Load sender perceptual features separately from evaluation weights."""
 
-        return Perceptual(self.root / "alex_features.npz")
+        return Perceptual(self.root / "alex_features.npz").to(DEVICE)
 
     @cached_property
     def atoms(self) -> Tensor:
         """Return the original luminance basis in checkpoint order."""
 
-        return torch.from_numpy(np.load(self.root / "shapes.npy", allow_pickle=False))
+        return torch.from_numpy(np.load(self.root / "shapes.npy", allow_pickle=False)).to(DEVICE)
 
     @cached_property
     def residuals(self) -> Tensor:
         """Recreate the 4096 signed residual patterns in the transmitted index order."""
 
-        color = torch.from_numpy(np.load(self.root / "residual.npy", allow_pickle=False))
-        gray = torch.cat([self.atoms, torch.zeros(len(self.atoms), 72)], dim=1)
+        color = torch.from_numpy(np.load(self.root / "residual.npy", allow_pickle=False)).to(DEVICE)
+        gray = torch.cat([self.atoms, self.atoms.new_zeros((len(self.atoms), 72))], dim=1)
         basis = torch.cat([color, gray, color[:1024]])
         basis[3072:, :36] *= 0.08
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from wisp.device import DEVICE
 from wisp.types import Shape
 
 from .color import calibration_shape, overhead
@@ -36,7 +37,7 @@ def encode_indices(indices: Tensor) -> bytes:
 def decode_indices(data: bytes, shape: Shape) -> Tensor:
     """Copy the index bytes into writable storage owned by the resulting tensor."""
 
-    return torch.frombuffer(bytearray(data), dtype=torch.uint8).reshape(shape)
+    return torch.frombuffer(bytearray(data), dtype=torch.uint8).reshape(shape).to(DEVICE)
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,6 +8,7 @@ from PIL import Image, ImageOps
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from wisp.device import DEVICE
 from wisp.types import FloatArray, Shape
 
 
@@ -44,7 +45,7 @@ def tensor(im: Image.Image) -> Tensor:
     """Convert an RGB image to a single channels-last batch with normalized intensities."""
 
     return (
-        (torch.from_numpy(np.array(im)).float() / 255)
+        (torch.from_numpy(np.array(im)).to(DEVICE, dtype=torch.float32) / 255)
         .permute(2, 0, 1)[None]
         .contiguous(memory_format=torch.channels_last)
     )
@@ -163,10 +164,12 @@ def warp(frame: Tensor, disp: Tensor, hw: Shape) -> Tensor:
 
     h, w = hw
     yy, xx = torch.meshgrid(
-        (torch.arange(h) + 0.5) * 2 / h - 1, (torch.arange(w) + 0.5) * 2 / w - 1, indexing="ij"
+        (torch.arange(h, device=frame.device) + 0.5) * 2 / h - 1,
+        (torch.arange(w, device=frame.device) + 0.5) * 2 / w - 1,
+        indexing="ij",
     )
     offset = F.interpolate(disp, hw, mode="bilinear", align_corners=False)[0].permute(1, 2, 0)
-    grid = torch.stack([xx, yy], -1) + offset * torch.tensor(
+    grid = torch.stack([xx, yy], -1) + offset * disp.new_tensor(
         [2 / disp.shape[-1], 2 / disp.shape[-2]]
     )
 

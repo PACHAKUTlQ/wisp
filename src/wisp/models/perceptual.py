@@ -42,18 +42,19 @@ class Perceptual(nn.Module):
 
         x = (
             torch.from_numpy(np.array(images, "f"))
+            .to(next(self.parameters()).device)
             .permute(0, 3, 1, 2)
             .contiguous(memory_format=torch.channels_last)
             / 255.0
         )
-        x = (x - torch.tensor([0.485, 0.456, 0.406])[None, :, None, None]) / torch.tensor(
+        x = (x - x.new_tensor([0.485, 0.456, 0.406])[None, :, None, None]) / x.new_tensor(
             [0.229, 0.224, 0.225]
         )[None, :, None, None]
-        v = torch.zeros(len(images) - 1)
+        v = x.new_zeros(len(images) - 1)
         for j, m in enumerate(self.features):
             x = m(x)
             if j in (1, 4, 7, 9, 11):
                 f = F.normalize(x, dim=1)
                 v += (f[1:] - f[:1]).square().sum(1).mean((1, 2))
 
-        return v.numpy()
+        return v.detach().cpu().numpy()

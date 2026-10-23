@@ -154,8 +154,10 @@ class TimestepEmbedder(nn.Module):
 
         half = dim // 2
         freqs = torch.exp(
-            -math.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half
-        ).to(device=t.device)
+            -math.log(max_period)
+            * torch.arange(start=0, end=half, dtype=torch.float32, device=t.device)
+            / half
+        )
         args = t[:, None].float() * freqs[None]
         embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
         if dim % 2:
@@ -388,7 +390,8 @@ class Backbone(nn.Module):
     def cache_condition(self) -> None:
         """Fold zero-timestep modulation after assigning the pretrained tensors."""
 
-        condition = self.t_embedder(torch.zeros(1))
+        device = next(self.t_embedder.parameters()).device
+        condition = self.t_embedder(torch.zeros(1, device=device))
         self.blocks = nn.ModuleList(
             CacheDiCoBlock(cast(DiCoBlock, block), condition) for block in self.blocks
         )

@@ -9,6 +9,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from wisp.device import DEVICE
 from wisp.image import (
     as_array,
     blur_tensor,
@@ -97,7 +98,7 @@ def density_size(hw: Shape) -> int:
 def pack_density(labels: Tensor) -> bytes:
     """Serialize four two-bit labels per byte, most significant label first."""
 
-    v = labels.detach().long().flatten()
+    v = labels.detach().cpu().long().flatten()
 
     return bytes((F.pad(v, (0, -len(v) % 4)).view(-1, 4) @ torch.tensor([64, 16, 4, 1])).tolist())
 
@@ -107,14 +108,16 @@ def unpack_density(buf: bytes, shape: Shape) -> Tensor:
 
     v = [a >> s & 3 for a in buf for s in (6, 4, 2, 0)]
 
-    return torch.tensor(v[: math.prod(shape)]).float().view(1, 1, *shape)
+    return torch.tensor(v[: math.prod(shape)], dtype=torch.float32, device=DEVICE).view(
+        1, 1, *shape
+    )
 
 
 @functools.lru_cache(64)
 def cosine_basis(n: int) -> Tensor:
     """Cache an orthonormal cosine transform for a single Neumann boundary axis."""
 
-    a = torch.arange(n, dtype=torch.float64)
+    a = torch.arange(n, dtype=torch.float64, device=DEVICE)
     q = torch.cos(a[:, None] * (a[None] + 0.5) * math.pi / n) * math.sqrt(2 / n)
     q[0] /= math.sqrt(2)
 
@@ -125,7 +128,11 @@ def transport(density: Tensor) -> tuple[Tensor, Tensor]:
     """Solve the Neumann Poisson equation and trace both differentiable sampling maps."""
 
     height, width = (density.size(-2), density.size(-1))
-    y, x = torch.meshgrid(torch.arange(height), torch.arange(width), indexing="ij")
+    y, x = torch.meshgrid(
+        torch.arange(height, device=density.device),
+        torch.arange(width, device=density.device),
+        indexing="ij",
+    )
     eigenvalues = (
         4 * torch.sin(math.pi * y / (2 * height)) ** 2
         + 4 * torch.sin(math.pi * x / (2 * width)) ** 2
@@ -141,7 +148,7 @@ def transport(density: Tensor) -> tuple[Tensor, Tensor]:
     dy, dx = torch.gradient(F.pad(potential[None, None], (1, 1, 1, 1), mode="replicate")[0, 0])
     field = torch.stack((dx[1:-1, 1:-1], dy[1:-1, 1:-1], rho), 0)[None]
     base = torch.stack((x + 0.5, y + 0.5), -1)[None]
-    scale = torch.tensor([2 / width, 2 / height])
+    scale = density.new_tensor([2 / width, 2 / height])
 
     def fetch(p: Tensor, t: float) -> Tensor:
         """Interpolate the velocity field at the current integration time and coordinates."""

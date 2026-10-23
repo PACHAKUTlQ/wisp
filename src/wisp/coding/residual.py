@@ -11,10 +11,13 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from wisp.coding.people import iter_people
+from wisp.device import DEVICE
 from wisp.image import as_array, blur_tensor, importance, luminance, norm_rgb
 from wisp.types import Shape
 
-STEPS = torch.tensor([40, 61, 91, 133, 185, 255, 360, 540], dtype=torch.float32) / 255.0
+STEPS = (
+    torch.tensor([40, 61, 91, 133, 185, 255, 360, 540], dtype=torch.float32, device=DEVICE) / 255.0
+)
 
 if TYPE_CHECKING:
     from wisp.models.store import Models
@@ -127,7 +130,7 @@ def encode_residuals(
     scale = (STEPS[None] - magnitude[:, None]).abs().argmin(1)
     code = indices + ((dots.gather(1, indices[:, None])[:, 0] < 0).long() << 12) + (scale << 13)
     gain = (2 * magnitude - 0.94 * STEPS[scale]) * 0.94 * STEPS[scale]
-    score = torch.tensor([peaks[tuple(j)] for j in coords])
+    score = gain.new_tensor([peaks[tuple(j)] for j in coords])
     utility = (gain / (a.square().sum(1) + 0.0001)) ** 1 * score
     positions_taken = []
     chunks = []
@@ -169,14 +172,16 @@ def action_bank(x: Tensor) -> Tensor:
     )
     l = luminance(x)
     hp = l - blur_tensor(l, 5)
-    lut = torch.tensor([-48, -34, -23, -14, -8, 8, 14, 23, 34, 48]).view(-1, 1, 1, 1) / 255.0
+    lut = x.new_tensor([-48, -34, -23, -14, -8, 8, 14, 23, 34, 48]).view(-1, 1, 1, 1) / 255.0
     dc = torch.zeros_like(x) + lut
     contrast = torch.cat([a * hp for a in (-0.9, -0.5, 0.35, 0.75)], 0).expand(-1, 3, -1, -1)
     slopes = torch.cat(
         [luminance(x - blur_tensor(x, 3)) * 0.7, -luminance(x - blur_tensor(x, 3))], 0
     ).expand(-1, 3, -1, -1)
-    fade = torch.tensor([0.65, 0.94, 1.0, 1.0, 0.94, 0.65])
-    mask = fade[torch.arange(H) % 6, None] * fade[torch.arange(W) % 6][None, :]
+    fade = x.new_tensor([0.65, 0.94, 1.0, 1.0, 0.94, 0.65])
+    rows = torch.arange(H, device=x.device) % 6
+    columns = torch.arange(W, device=x.device) % 6
+    mask = fade[rows, None] * fade[columns][None, :]
 
     return torch.cat([move, 0.52 * move, dc, contrast, slopes], 0) * mask
 
@@ -195,8 +200,8 @@ def recover_actions(x: Tensor, words: Sequence[int]) -> tuple[Tensor, Tensor]:
 
     a = action_bank(x)
     q = pool(x).shape[2:]
-    mat = torch.zeros(64, math.prod(q))
-    ids = torch.tensor(words, dtype=torch.long)
+    mat = x.new_zeros((64, math.prod(q)))
+    ids = torch.tensor(words, dtype=torch.long, device=x.device)
     addr = ids // 64
     if len(addr) and (addr.max() >= mat.shape[1] or addr.unique().numel() != len(addr)):
         raise ValueError("tile")
@@ -217,7 +222,7 @@ def place_shapes(models: Models, x: Tensor, words: Sequence[int]) -> tuple[Tenso
     """Decode signed luminance patches from archived three-byte observations."""
 
     a = F.unfold(pad_tiles(luminance(x)), 6, stride=6)[0].T.contiguous().zero_()
-    t = torch.tensor(words, dtype=torch.long)
+    t = torch.tensor(words, dtype=torch.long, device=x.device)
     ad = t // 16384
     if len(t):
         if ad.max() >= len(a) or ad.unique().numel() != len(t):

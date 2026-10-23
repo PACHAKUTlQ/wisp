@@ -8,6 +8,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from wisp.coding.color import restore, signal
+from wisp.device import DEVICE
 from wisp.image import blur_tensor, channels_last, gradient, luminance, magnitude, pool_to
 from wisp.types import Shape
 
@@ -75,7 +76,7 @@ class Contours(nn.Module):
             .reshape(x.size(0), 16, 3, *(x.size(-2), x.size(-1)))
             .tanh()
         )
-        a = torch.arange(16, dtype=x.dtype)[None, :, None, None, None]
+        a = torch.arange(16, dtype=x.dtype, device=x.device)[None, :, None, None, None]
         angle = a * math.pi / 4
         tilt = angle.cos() * gx[:, None] + angle.sin() * gy[:, None]
         gain = x.new_tensor(
@@ -150,7 +151,7 @@ def contour_shape(hw: Shape, avail: int, share: float) -> Shape:
 def pack_labels(x: Tensor) -> bytes:
     """Serialize four-bit labels in row order and zero-pad the last low nibble."""
 
-    a = x.flatten()
+    a = x.detach().cpu().flatten()
 
     return bytes((F.pad(a, (0, len(a) % 2)).view(-1, 2) @ torch.tensor([16, 1])).tolist())
 
@@ -158,9 +159,9 @@ def pack_labels(x: Tensor) -> bytes:
 def unpack_labels(buf: bytes, grid: Shape) -> Tensor:
     """Extract the indicated cell count and remove any trailing padding nibble."""
 
-    return torch.tensor([a >> s & 15 for a in buf for s in (4, 0)])[: math.prod(grid)].reshape(
-        1, *grid
-    )
+    return torch.tensor([a >> s & 15 for a in buf for s in (4, 0)], device=DEVICE)[
+        : math.prod(grid)
+    ].reshape(1, *grid)
 
 
 def sharpen(x: Tensor) -> Tensor:
@@ -252,7 +253,7 @@ def select_contours(models: Models, ref: Tensor, p: Tensor, grid: Shape) -> tupl
     def bins(v: Tensor) -> Tensor:
         """Project gradients onto eight evenly spaced orientation axes."""
 
-        axis = torch.arange(8) * math.pi / 4
+        axis = torch.arange(8, device=v.device) * math.pi / 4
 
         return torch.einsum("bchw,co->bohw", v, torch.stack([axis.sin(), axis.cos()]))
 

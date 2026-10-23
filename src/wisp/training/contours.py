@@ -12,6 +12,7 @@ from wisp.coding.color import restore, signal
 from wisp.coding.compatibility import uniform_candidate
 from wisp.coding.framing import CAPACITY
 from wisp.config import Training
+from wisp.device import DEVICE
 from wisp.image import channels_last, tensor
 from wisp.io import staged, write_rows
 from wisp.models.contours import Contours, blend_mask, contour_costs, contour_distance
@@ -33,8 +34,8 @@ def rebuild_cache(dataset: Dataset, models: Models, job: Job, destination: Path)
     for scale, key in ((0.78, "lo"), (1.19, "hi")):
         grid = round(width * scale), round(height * scale)
         indices = models.distances(uniform_features(models, image, grid)).argmin(-1)
-        predictions[key] = models.prior.receive(indices, (size[1], size[0])).numpy()
-    for folder, values in (("draft", {"p": draft.numpy()}), ("scales", predictions)):
+        predictions[key] = models.prior.receive(indices, (size[1], size[0])).cpu().numpy()
+    for folder, values in (("draft", {"p": draft.cpu().numpy()}), ("scales", predictions)):
         with staged(destination / folder / str(budget) / f"{name}.npz") as tmp:
             np.savez(tmp, **values)
 
@@ -51,9 +52,9 @@ def observations(data: Dataset, cache: Path) -> list[Tensor]:
             np.load(cache / "draft" / relative) as draft,
         ):
             for array in (scales["lo"], scales["hi"], draft["p"]):
-                prediction = torch.from_numpy(array)
+                prediction = torch.from_numpy(array).to(target.device)
                 adjusted = restore(prediction, signal(target, prediction), 0.9)
-                samples.append(torch.cat([adjusted, target], 1))
+                samples.append(torch.cat([adjusted, target], 1).cpu())
 
     return samples
 
@@ -64,7 +65,7 @@ def fit_contours(data: Dataset, cache: Path, output: Path, settings: Training) -
     torch.manual_seed(settings.contour_seed)
     rng = np.random.default_rng(settings.crop_seed)
     samples = observations(data, cache)
-    model = Contours().to(memory_format=torch.channels_last)
+    model = Contours().to(DEVICE).to(memory_format=torch.channels_last)
     optimizer = torch.optim.AdamW(model.parameters(), lr=settings.contour_lr)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, settings.contour_steps)
     log = []
@@ -76,7 +77,7 @@ def fit_contours(data: Dataset, cache: Path, output: Path, settings: Training) -
             y, x = [rng.integers(s - side + 1) for s in (pair.size(-2), pair.size(-1))]
             crop = pair[:, :, y : y + side, x : x + side]
             batch.append(crop.flip(3) if rng.integers(2) else crop)
-        frames = channels_last(torch.cat(batch))
+        frames = channels_last(torch.cat(batch).to(DEVICE))
         source, target = frames[:, :3], frames[:, 3:]
         candidates = model(source)
         with torch.no_grad():

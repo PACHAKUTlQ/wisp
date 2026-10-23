@@ -17,6 +17,7 @@ from wisp.coding.baseline import baseline_grid, decisions, guidance, uniform_fea
 from wisp.coding.framing import CAPACITY
 from wisp.coding.people import encode_people, person_fields
 from wisp.coding.sampling import control_shape, density_size, feature_shape, inputs
+from wisp.device import DEVICE
 from wisp.image import (
     as_array,
     blur_tensor,
@@ -49,7 +50,7 @@ def measure_density(models: Models, src: Tensor, people: bytes) -> bytes:
     q = (1.5 + 1.08 * r).round().long().clamp(0, 3).flatten()
     q = F.pad(q, (0, -len(q) % 4))
 
-    return bytes((q.view(-1, 4) @ torch.tensor([64, 16, 4, 1])).tolist())
+    return bytes((q.cpu().view(-1, 4) @ torch.tensor([64, 16, 4, 1])).tolist())
 
 
 def density(hw: Shape, people: bytes, payload: bytes, style: int = 1) -> FloatArray:
@@ -59,7 +60,7 @@ def density(hw: Shape, people: bytes, payload: bytes, style: int = 1) -> FloatAr
     code = torch.tensor([b >> i & 3 for b in payload for i in (6, 4, 2, 0)], dtype=torch.float32)[
         : math.prod(shape)
     ].view(1, 1, *shape)
-    p = person_fields(hw, people)[0].numpy()
+    p = as_array(person_fields(hw, people)[0])
     heat = F.interpolate(code, hw, mode="bicubic", align_corners=False)[0, 0].numpy() - 1.5
     amp, h, t = {0: (0, 0, 0), 1: (0.245, 1.35, 0.94), 2: (0.115, 1.05, 0.7), 3: (0.35, 2.25, 1.5)}[
         style
@@ -105,7 +106,7 @@ def flow(rho: FloatArray) -> tuple[Tensor, Tensor]:
         offsets[0, [0, -1]] = 0
         offsets[1, :, [0, -1]] = 0
 
-        return torch.from_numpy(offsets[::-1].astype("f"))[None]
+        return torch.from_numpy(offsets[::-1].astype("f")).to(DEVICE)[None]
 
     return (move(False), move(True))
 
@@ -209,7 +210,7 @@ def match(models: Models, x: Tensor, ref: Tensor, fg: Tensor) -> Tensor:
     )
     cost = (err + 0.003).sqrt()
     a = torch.cat([ref, x])
-    a = (a - torch.tensor([0.485, 0.456, 0.406])[None, :, None, None]) / 0.226
+    a = (a - a.new_tensor([0.485, 0.456, 0.406])[None, :, None, None]) / 0.226
     for j, op in enumerate(models.judge.features):
         a = op(a)
         if j in (1, 4, 7):

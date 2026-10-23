@@ -11,6 +11,7 @@ from PIL import Image
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from wisp.device import DEVICE
 from wisp.io import digest
 
 
@@ -31,7 +32,12 @@ def load(p: Path) -> dict[str, Tensor]:
 def to_input(im: Image.Image) -> Tensor:
     """Convert a PIL frame to a batched RGB tensor with values in the unit interval."""
 
-    return torch.from_numpy(np.array(im.convert("RGB"), dtype="f")).permute(2, 0, 1)[None] / 255.0
+    return (
+        torch.from_numpy(np.array(im.convert("RGB")))
+        .to(DEVICE, dtype=torch.float32)
+        .permute(2, 0, 1)[None]
+        / 255.0
+    )
 
 
 class Fire(nn.Module):
@@ -82,8 +88,10 @@ class Distance:
         self.net.load_state_dict(
             {k[9:]: v for k, v in load(root / "sq.pth").items() if k.startswith("features.")}
         )
-        self.net.eval().to(memory_format=torch.channels_last)
-        self.head = [w for k, w in sorted(load(root / "lps.pth").items())]
+        self.net.eval().to(DEVICE).to(memory_format=torch.channels_last)
+        self.head = [w.to(DEVICE) for _, w in sorted(load(root / "lps.pth").items())]
+        self.mean = torch.tensor([0.485, 0.456, 0.406], device=DEVICE).view(1, 3, 1, 1)
+        self.std = torch.tensor([0.229, 0.224, 0.225], device=DEVICE).view(1, 3, 1, 1)
         if len(self.head) != 7:
             raise ValueError("Expected seven LPIPS feature weights.")
 
@@ -91,9 +99,7 @@ class Distance:
     def feat(self, im: Image.Image) -> list[Tensor]:
         """Extract unit-length channel vectors at the seven fixed feature layers."""
 
-        x = (
-            to_input(im) - torch.tensor([0.485, 0.456, 0.406])[None, :, None, None]
-        ) / torch.tensor([0.229, 0.224, 0.225])[None, :, None, None]
+        x = (to_input(im) - self.mean) / self.std
         fs = []
         for i, m in enumerate(self.net):
             x = m(x)

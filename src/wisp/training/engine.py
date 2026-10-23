@@ -12,6 +12,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from wisp.config import Config, Training
+from wisp.device import DEVICE
 from wisp.image import gradient, magnitude
 from wisp.io import digest, rows, staged, write_json, write_rows
 from wisp.models.joint import JointModel
@@ -66,7 +67,7 @@ class Trainer:
         self.rng = random.Random(settings.seed)
         _ = models.backbone, models.judge
         torch.manual_seed(settings.seed)
-        self.model = JointModel(models)
+        self.model = JointModel(models).to(DEVICE)
         if from_release:
             self.model.load_state_dict(
                 torch.load(models.root / "joint.pt", map_location="cpu", weights_only=True)
@@ -158,6 +159,7 @@ class Trainer:
             "scheduler": self.scheduler.state_dict(),
             "py_rng": self.rng.getstate(),
             "torch_rng": torch.get_rng_state(),
+            "cuda_rng": torch.cuda.get_rng_state(DEVICE) if DEVICE.type == "cuda" else None,
             "options": asdict(self.settings),
             "versions": versions,
             "tasks": self.tasks,
@@ -185,6 +187,8 @@ class Trainer:
         self.scheduler.load_state_dict(state["scheduler"])
         self.rng.setstate(state["py_rng"])
         torch.set_rng_state(state["torch_rng"])
+        if DEVICE.type == "cuda" and state.get("cuda_rng") is not None:
+            torch.cuda.set_rng_state(state["cuda_rng"], DEVICE)
         self.tasks = state["tasks"]
         self.log = state["log"]
 

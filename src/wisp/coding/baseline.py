@@ -91,7 +91,7 @@ def guidance(models: Models, features: Tensor, src: Tensor) -> Tensor:
     _vals, ids = models.distances(features).topk(6, largest=False)
     choices = table[ids]
     embeddings = choices[:, :, 0].detach().requires_grad_(True)
-    base = Adapters(models).requires_grad_(False)
+    base = Adapters(models).to(features.device).requires_grad_(False)
     view = base.synth(embeddings, (src.size(-2), src.size(-1)), 8, 1)
     obj = structure(view, src)
     (derivative,) = torch.autograd.grad(obj, embeddings)
@@ -139,7 +139,7 @@ def guide_loss(models: Models, x: Tensor, src: Tensor, hw: Shape) -> Tensor:
     under = F.relu(dy.norm(dim=1, keepdim=True) - dz.norm(dim=1, keepdim=True)) ** 2
     ghost = F.relu(dz.norm(dim=1, keepdim=True) - dy.norm(dim=1, keepdim=True)) ** 2
     err = reduce(blur_tensor((fidelity + 1.4 * under + 1.1 * ghost) * importance(src), 7))
-    v = (torch.cat([src, x]) - torch.tensor([0.485, 0.456, 0.406])[None, :, None, None]) / 0.226
+    v = (torch.cat([src, x]) - x.new_tensor([0.485, 0.456, 0.406])[None, :, None, None]) / 0.226
     for j, op in enumerate(models.judge.features):
         v = op(v)
         if j in (1, 4, 7):

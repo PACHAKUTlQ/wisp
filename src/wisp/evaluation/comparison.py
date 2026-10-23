@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import hashlib
 import multiprocessing
 import statistics
@@ -13,6 +14,7 @@ from PIL import Image
 
 from wisp.coding.codec import Codec
 from wisp.config import Config
+from wisp.device import DEVICE
 from wisp.io import Row, digest, rows, write_json, write_rows
 from wisp.training.data import Dataset, Job
 from wisp.types import Box, Shape
@@ -189,6 +191,9 @@ def compare(
     root.mkdir(parents=True, exist_ok=True)
     output = Path(mkdtemp(prefix="archive-" if archive else "compare-", dir=root))
     receipts = prepare(config, run, output, selected, archive, compatible)
+    if DEVICE.type == "cuda":
+        gc.collect()
+        torch.cuda.empty_cache()
     with ProcessPoolExecutor(
         max_workers=1, mp_context=multiprocessing.get_context("spawn")
     ) as pool:

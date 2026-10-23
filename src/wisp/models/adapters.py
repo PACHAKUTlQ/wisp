@@ -19,7 +19,8 @@ def projection_weights(backbone: Backbone, resolution: int, offset: int) -> Proj
 
     network = backbone
     channels = 32
-    subpixels = torch.arange(offset, 16, 16 // resolution)
+    device = network.y_embedder_x.weight.device
+    subpixels = torch.arange(offset, 16, 16 // resolution, device=device)
     indices = (16 * subpixels[:, None] + subpixels).flatten()
     input_weight = (
         network.y_embedder_x.weight.flatten(1)
@@ -36,7 +37,7 @@ def projection_weights(backbone: Backbone, resolution: int, offset: int) -> Proj
     state_bias = network.dec_net.cond_embed.bias.view(256, channels)[indices].flatten()
     embedding = cast(nn.Linear, network.x_embedder.embedder[0])
     projection = embedding.weight[:, 3 : 3 + channels]
-    phase = network.x_embedder.fetch_pos(16, "cpu", "float32")[0, indices]
+    phase = network.x_embedder.fetch_pos(16, str(device), "float32")[0, indices]
     bias = F.linear(phase, embedding.weight[:, 3 + channels :], embedding.bias)
 
     return (input_weight, input_bias, state_weight, state_bias, projection, bias)

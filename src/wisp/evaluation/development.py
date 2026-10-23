@@ -9,6 +9,7 @@ from wisp.coding.analysis import generate
 from wisp.coding.codec import choose
 from wisp.coding.framing import pack, unpack
 from wisp.config import Config
+from wisp.device import DEVICE
 from wisp.image import tensor, to_image
 from wisp.io import write_rows
 from wisp.models.joint import JointModel
@@ -27,7 +28,7 @@ def validate(config: Config, run: str | None, *, feedback: bool) -> Path:
     output = config.run(run) if run else config.runs / "frozen"
     _ = models.backbone, models.judge
     torch.manual_seed(config.training.seed)
-    initial = JointModel(models).eval().requires_grad_(False)
+    initial = JointModel(models).to(DEVICE).eval().requires_grad_(False)
     records: list[dict[str, object]] = []
     for key, budget in data.split(validation=True):
         reference = data.image(key)

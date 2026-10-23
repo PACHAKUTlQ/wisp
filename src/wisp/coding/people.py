@@ -9,6 +9,7 @@ from PIL import Image, ImageDraw
 from scipy.optimize import linear_sum_assignment
 from torch import Tensor
 
+from wisp.device import DEVICE
 from wisp.image import resize, tensor
 from wisp.types import Detection, FloatArray, Shape
 
@@ -90,7 +91,7 @@ def person_fields(hw: Shape, buf: bytes) -> Tensor:
         d2 = (u - a - z * (c - a)) ** 2 + (v - b - z * (d - b)) ** 2
         torsos = np.maximum(torsos, np.exp(-d2 / (2 * np.clip(0.39 * s, 4, 18) ** 2)))
 
-    return torch.from_numpy(np.stack([heads, torsos]).astype("f"))[None]
+    return torch.from_numpy(np.stack([heads, torsos]).astype("f")).to(DEVICE)[None]
 
 
 def overlay(hw: Shape, buf: bytes, words: Sequence[Shape] = ()) -> Image.Image:
@@ -114,7 +115,8 @@ def locate(models: Models, im: Image.Image) -> list[Detection]:
     """Detect people on the sending side and map all coordinates to the displayed size."""
 
     frame = resize(im, 512)
-    out = models.detector([tensor(frame)[0]])[0]
+    prediction = models.detector([tensor(frame)[0]])[0]
+    out = {key: value.detach().cpu() for key, value in prediction.items()}
     sx, sy = [a / b for a, b in zip(resize(frame).size, frame.size, strict=True)]
     results: list[Detection] = []
     for box, s, k, c in zip(

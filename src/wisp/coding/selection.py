@@ -45,7 +45,7 @@ def person_score(
         return np.zeros(len(ims))
     allimgs = torch.cat([ref] + [tensor(i) for i in ims])
     z = torch.cat([interpolate(allimgs[:, :, y:Y, x:X], (80, 80)) for x, y, X, Y in patches])
-    z = (z - torch.tensor([0.485, 0.456, 0.406])[None, :, None, None]) / 0.226
+    z = (z - z.new_tensor([0.485, 0.456, 0.406])[None, :, None, None]) / 0.226
     distances = ref.new_zeros(())
     for i, op in enumerate(models.judge.features):
         z = op(z)
