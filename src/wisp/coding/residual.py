@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import struct
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -59,8 +60,6 @@ def correct_people(
     if not centers:
         return (corrected, coverage, b"")
     dictionary = models.residuals
-    if stream is not None and len(stream) != 2 * len(centers):
-        raise ValueError("appearance length")
     for j, (left, top) in enumerate(centers):
         block = corrected[:, :, top : top + 6, left : left + 6]
         if stream is None:
@@ -74,7 +73,7 @@ def correct_people(
             if dots[index].abs() < 0.08:
                 code = 0
         else:
-            code = int.from_bytes(stream[2 * j : 2 * j + 2], "big")
+            (code,) = struct.unpack_from(">H", stream, 2 * j)
         words.append(code.to_bytes(2, "big"))
         if code == 0:
             continue

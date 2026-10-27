@@ -92,8 +92,6 @@ class Distance:
         self.head = [w.to(DEVICE) for _, w in sorted(load(root / "lps.pth").items())]
         self.mean = torch.tensor([0.485, 0.456, 0.406], device=DEVICE).view(1, 3, 1, 1)
         self.std = torch.tensor([0.229, 0.224, 0.225], device=DEVICE).view(1, 3, 1, 1)
-        if len(self.head) != 7:
-            raise ValueError("Expected seven LPIPS feature weights.")
 
     @torch.no_grad()
     def feat(self, im: Image.Image) -> list[Tensor]:

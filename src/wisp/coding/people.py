@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from itertools import batched
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -67,10 +68,8 @@ def encode_people(people: Sequence[Detection], size: Shape, max_people: int) -> 
 def iter_people(buf: bytes) -> Iterator[tuple[int, int, int, int, int]]:
     """Yield head, hip and box width values in the transmitted order."""
 
-    if len(buf) % 5:
-        raise ValueError("person data length")
-    for i in range(0, len(buf), 5):
-        yield buf[i], buf[i + 1], buf[i + 2], buf[i + 3], buf[i + 4]
+    for x, y, u, v, width in batched(buf, 5, strict=True):
+        yield x, y, u, v, width
 
 
 def person_fields(hw: Shape, buf: bytes) -> Tensor:
@@ -167,12 +166,9 @@ def pose_cost(src: Detection, dst: Detection) -> float:
     return 1 - (0.36 * iou + 0.64 * sim) * dst["prob"] ** 0.65 if iou > 0.18 else 1.0
 
 
-def discrepancy(source: Sequence[Detection], sensed: Sequence[Detection]) -> float:
+def discrepancy(focus: Sequence[Detection], sensed: Sequence[Detection]) -> float:
     """Match source and recovered poses and penalize missed and spurious detections."""
 
-    focus = trusted(source)
-    if not focus:
-        return 0.0
     if not sensed:
         return 1.0
     err = np.ones(len(focus))
@@ -189,10 +185,11 @@ def compare_poses(
 ) -> tuple[float, float]:
     """Score two local previews using the same detector as the original photograph."""
 
-    if not trusted(src):
+    focus = trusted(src)
+    if not focus:
         return (0.0, 0.0)
 
     return (
-        float(discrepancy(src, locate(models, img1))),
-        float(discrepancy(src, locate(models, img2))),
+        float(discrepancy(focus, locate(models, img1))),
+        float(discrepancy(focus, locate(models, img2))),
     )

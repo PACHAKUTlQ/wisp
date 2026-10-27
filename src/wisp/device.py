@@ -24,9 +24,6 @@ def resolve_device(name: str) -> torch.device:
     if device.type != "cuda":
         raise ValueError(f"Unsupported device: {name!r}")
 
-    if not torch.cuda.is_available():
-        raise RuntimeError(f"CUDA is unavailable with PyTorch {torch.__version__}.")
-
     index = device.index if device.index is not None else 0
     count = torch.cuda.device_count()
 

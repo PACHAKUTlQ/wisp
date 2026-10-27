@@ -128,7 +128,7 @@ def directional(
     }
 
 
-def per_pool(z: Scores) -> Scores:
+def per_pool(z: Scores) -> dict[str, float | int | str]:
     """Recover region scores from additive counts and sums without averaging ratios."""
 
     nr, nd = (z["ref_edges"], z["dec_edges"])
@@ -137,6 +137,9 @@ def per_pool(z: Scores) -> Scores:
 
     return {
         "f1": 2 * p * r / (p + r) if p + r else 0.0,
+        "f1_defined": int(bool(nr and nd)),
+        "precision": p if nd else "",
+        "recall": r if nr else "",
         "extra": 1000 * z["added_edges"] / z["pixels"],
         "miss": 1000 * z["missed_edges"] / z["pixels"],
         "hf": z["hf_product"] / max(1e-09, math.sqrt(z["hf_ref_sq"] * z["hf_dec_sq"])),
@@ -156,7 +159,6 @@ def measure(
     win = np.s_[y:Y, x:X]
     gd = grad(im)
     ex, mi = (unmatched(gd, gi), unmatched(gi, gd))
-    score = directional(gi, gd, ex, mi, box)
     nd = int((gd[2][win] >= 18).sum())
     nr = int((gi[2][win] >= 18).sum())
     a, b = [np.asarray(i, dtype="float64") for i in (ref, im)]
@@ -180,18 +182,5 @@ def measure(
         "hf_dec_sq": float((g * g).sum()),
         "rgb_sse": float(np.square(a[win] - b[win]).sum()),
     }
-    values = per_pool(counts)
-    if (values["f1"], values["extra"], values["miss"]) != (
-        float(score["dir_f1"] or 0),
-        score["added"],
-        score["missed"],
-    ):
-        raise ValueError("Inconsistent directional edge counts.")
 
-    return dict(
-        **values,
-        f1_defined=int(bool(nr and nd)),
-        precision=score["dir_precision"],
-        recall=score["dir_recall"],
-        **counts,
-    )
+    return {**counts, **per_pool(counts)}

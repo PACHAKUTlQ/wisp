@@ -22,6 +22,7 @@ def parser() -> argparse.ArgumentParser:
         default=os.environ.get("WISP_DEVICE", "auto"),
         help="Execution device: auto, cpu, cuda or cuda:N.",
     )
+    root.set_defaults(extra=None, limit=None, run=None, compatible=False)
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="Check all migrated assets and archived packets.")
     for name, description in (
@@ -141,8 +142,8 @@ def dispatch(config: Config, args: argparse.Namespace) -> Path | str:
                 config,
                 args.run,
                 args.command,
-                extra=getattr(args, "extra", None),
-                limit=getattr(args, "limit", None),
+                extra=args.extra,
+                limit=args.limit,
             )
         case "validate" | "feedback":
             from wisp.evaluation.development import validate
@@ -153,11 +154,11 @@ def dispatch(config: Config, args: argparse.Namespace) -> Path | str:
 
             return compare(
                 config,
-                getattr(args, "run", None),
+                args.run,
                 archive=args.command == "archive",
                 ids=None if args.all else args.ids,
                 budgets=args.budgets,
-                compatible=getattr(args, "compatible", False),
+                compatible=args.compatible,
             )
         case "pairs":
             from wisp.evaluation.pairs import paired

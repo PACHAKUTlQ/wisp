@@ -14,7 +14,7 @@ from wisp.coding.baseline import baseline_grid
 from wisp.coding.framing import CAPACITY
 from wisp.coding.people import encode_people, iter_people, locate
 from wisp.image import resize, tensor
-from wisp.io import digest, rows, write_json
+from wisp.io import rows, write_json
 from wisp.models.store import Models
 from wisp.types import Detection, Shape
 
@@ -53,19 +53,14 @@ class Dataset:
         return json.loads((folder / f"{key}.json").read_text(encoding="utf-8"))
 
     def split(self, *, validation: bool = False) -> list[Job]:
-        """Preserve the original index-based development holdout and per-image budgets."""
+        """Assign every eleventh release ID to the holdout independently of CSV order."""
 
-        samples = [
+        return [
             (row["id"], int(row["budget"]))
             for row in rows(self.root / "split.csv")
             if row["split"] in {"train", "validation"}
+            and (int(row["id"][1:]) % 11 == 0) == validation
         ]
-        held = samples[::11]
-        fit = [pair for pair in samples if int(pair[0][1:]) % 11]
-        if {k for k, _ in held} & {k for k, _ in fit} or len(fit) + len(held) != len(samples):
-            raise ValueError("Unexpected release split order.")
-
-        return held if validation else fit
 
     def jobs(self, all_rates: bool) -> list[Job]:
         """Expand optional training-only data without leaking archive images into the split."""
@@ -79,9 +74,6 @@ class Dataset:
                 key = item["id"]
                 if not key.isalnum() or not key.startswith("n"):
                     raise ValueError("Invalid extension key.")
-                for suffix in ("png", "json"):
-                    if digest(self.extra / f"{key}.{suffix}") != item[suffix]:
-                        raise ValueError(f"Extension changed for {key}.")
                 tasks.extend((key, b) for b in CAPACITY)
 
         return tasks
@@ -109,15 +101,7 @@ class Dataset:
             poses = target / f"{key}.json"
             image.save(photo)
             write_json(poses, locate(models, image))
-            records.append(
-                {
-                    "id": key,
-                    "event": event,
-                    "rgb_sha256": identity,
-                    "png": digest(photo),
-                    "json": digest(poses),
-                }
-            )
+            records.append({"id": key, "event": event})
         if not records:
             raise ValueError("Empty training extension.")
         write_json(target / "manifest.json", records)

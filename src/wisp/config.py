@@ -93,7 +93,7 @@ class Config:
     def run(self, name: str) -> Path:
         """Restrict run names to one directory below the configured output root."""
 
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,70}", name) or name == "frozen":
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name) or name == "frozen":
             raise ValueError("Invalid or reserved run name.")
         target = self.runs / name
         if target.is_symlink():

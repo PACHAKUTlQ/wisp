@@ -76,11 +76,8 @@ def deviation(
     return global_score * 155 + tail * 13 + detail * 4.2 + percept * 13
 
 
-def combine_costs(visual: FloatArray, n: int, person: tuple[float, float]) -> FloatArray:
+def combine_costs(visual: FloatArray, person: tuple[float, float]) -> FloatArray:
     """Add the pose discrepancy only when the source has trusted detections."""
-
-    if n == 0:
-        return np.asarray(visual, dtype=np.float64)
 
     return np.asarray(visual, dtype=np.float64) + 125 * np.asarray(person, dtype=np.float64)
 

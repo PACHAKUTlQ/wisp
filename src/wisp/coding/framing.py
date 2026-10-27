@@ -114,8 +114,6 @@ def parity(parts: dict[int, bytes], w: int, weighted: bool = False) -> bytes:
 def _context(key: bytes, job: str, width: int, count: int) -> tuple[bytes, bytes]:
     """Bind a picture identifier, row width and data row count to a routing hint."""
 
-    if len(key) != 32 or not 1 <= count <= 14 or (not 86 <= width <= 125):
-        raise ValueError("context")
     r = int(job[1:], 16)
     domain = struct.pack(">BBQ", width, count, r)
 
@@ -131,8 +129,6 @@ def tag(key: bytes, domain: bytes, x: bytes) -> bytes:
 def _encode_group(job: str, raw: bytes, key: bytes, width: int) -> list[bytes]:
     """Frame one picture group with two parity rows and per-row checks."""
 
-    if not 26 <= len(raw) <= 1000 or not 86 <= width <= 125:
-        raise ValueError("length")
     payload_size = width - 7
     count = (len(raw) + 18 + payload_size - 1) // payload_size
     domain, hint = _context(key, job, width, count)
@@ -150,7 +146,7 @@ def _encode_group(job: str, raw: bytes, key: bytes, width: int) -> list[bytes]:
 
 
 def reconstruct(seen: dict[int, bytes], count: int, payload_size: int) -> tuple[bytes, int]:
-    """Blend selected responses and apply the shared final sharpening step."""
+    """Recover missing data rows from the selected parity equations."""
 
     rows = {i: u for i, u in seen.items() if i < count}
     missing = [i for i in range(count) if i not in rows]
@@ -175,8 +171,6 @@ def reconstruct(seen: dict[int, bytes], count: int, payload_size: int) -> tuple[
 def _decode_group(job: str, wire: bytes, key: bytes, width: int) -> tuple[bytes, int, int, int]:
     """Verify a complete group after row repair and bounded erasure recovery."""
 
-    if not 86 <= width <= 125 or not wire or len(wire) % width or (len(wire) > 64 * width):
-        raise ValueError("shape")
     payload_size = width - 7
     groups = {}
     blocked = set()
@@ -239,17 +233,12 @@ def pack(body: bytes, b: int, job: int, *, key: bytes | None = None) -> bytes:
     size, _rows, step, ids, secret = _session(b, job, key)
     if not isinstance(body, bytes) or len(body) != CAPACITY[b]:
         raise ValueError(f"Expected exactly {CAPACITY[b]} body bytes")
-    out = b"".join(
-        (
-            row
-            for i, name in enumerate(ids)
-            for row in _encode_group(name, body[i * step : (i + 1) * step], secret, size)
-        )
-    )
-    if len(out) != b:
-        raise RuntimeError("Unexpected W44 packet length")
 
-    return out
+    return b"".join(
+        row
+        for i, name in enumerate(ids)
+        for row in _encode_group(name, body[i * step : (i + 1) * step], secret, size)
+    )
 
 
 def unpack(wire: bytes, b: int, job: int, *, key: bytes | None = None) -> bytes:

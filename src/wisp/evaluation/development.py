@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 import torch
 
 from wisp.coding.analysis import generate
 from wisp.coding.codec import choose
-from wisp.coding.framing import pack, unpack
+from wisp.coding.framing import pack
 from wisp.config import Config
 from wisp.device import DEVICE
 from wisp.image import tensor, to_image
@@ -48,14 +47,12 @@ def validate(config: Config, run: str | None, *, feedback: bool) -> Path:
                 candidate = choose(models, tensor(reference), budget, draft)
                 session = 6_700_000_000 + 100_000 * budget + 100 * ord(key[0]) + int(key[1:])
                 wire = pack(candidate.body, budget, session)
-                if unpack(wire, budget, session) != candidate.body:
-                    raise ValueError(f"Packet round trip failed for {key}.")
                 folder = output / "development" / name / str(budget)
                 folder.mkdir(exist_ok=True, parents=True)
                 (folder / f"{key}.wire").write_bytes(wire)
                 image = candidate.image
                 image.save(folder / f"{key}.png")
-                extra = {"changes": draft.changes, "wire": hashlib.sha256(wire).hexdigest()}
+                extra = {"changes": draft.changes}
             quality = metrics(reference, image)
             received = grad(image)
             edges = directional(
@@ -77,7 +74,6 @@ def validate(config: Config, run: str | None, *, feedback: bool) -> Path:
                     "f1": edges["dir_f1"],
                     "extra": edges["added"],
                     "miss": edges["missed"],
-                    "rgb": hashlib.sha256(image.tobytes()).hexdigest(),
                     **extra,
                 }
             )

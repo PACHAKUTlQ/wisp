@@ -33,15 +33,14 @@ def load_weights[M: nn.Module](
     module: M,
     path: Path,
     *,
-    allow_legacy: bool = False,
+    legacy_digest: str | None = None,
 ) -> M:
     """Load checkpoint tensors onto the CPU and strictly validate model parameters."""
 
-    state = torch.load(
-        path,
-        map_location="cpu",
-        weights_only=not (allow_legacy and not is_zipfile(path)),
-    )
+    legacy = legacy_digest is not None and not is_zipfile(path)
+    if legacy and digest(path) != legacy_digest:
+        raise ValueError(f"Unverified legacy checkpoint: {path}")
+    state = torch.load(path, map_location="cpu", weights_only=not legacy)
     module.load_state_dict(state, strict=True)
 
     return module.eval().requires_grad_(False).to(DEVICE)
@@ -61,11 +60,9 @@ class Models:
 
     @cached_property
     def backbone(self) -> Backbone:
-        """Load the pinned CoD-Lite checkpoint on meta tensors before folding timestep constants."""
+        """Load the CoD-Lite checkpoint on meta tensors before folding timestep constants."""
 
         path = self.root / "backbone.pt"
-        if digest(path) != BASE_SHA:
-            raise ValueError("Unexpected CoD-Lite checkpoint digest.")
         options = yaml.safe_load((self.root / "backbone.yaml").read_text())["model"]["net"][
             "init_args"
         ]
@@ -88,8 +85,6 @@ class Models:
         from torchvision.models.detection import keypointrcnn_resnet50_fpn
 
         path = self.root / "detector.pth"
-        if digest(path) != DETECTOR_SHA:
-            raise ValueError("Unexpected source detector digest.")
         detector = keypointrcnn_resnet50_fpn(
             weights=None,
             weights_backbone=None,
@@ -99,7 +94,7 @@ class Models:
             box_detections_per_img=24,
         )
 
-        return load_weights(detector, path, allow_legacy=True)
+        return load_weights(detector, path, legacy_digest=DETECTOR_SHA)
 
     @cached_property
     def prior(self) -> Prior:

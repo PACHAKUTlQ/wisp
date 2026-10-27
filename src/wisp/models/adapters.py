@@ -28,9 +28,8 @@ def projection_weights(backbone: Backbone, resolution: int, offset: int) -> Proj
         .permute(1, 0, 2)
         .reshape(-1, 384)
     )
-    if network.y_embedder_x.bias is None:
-        raise ValueError("Missing projection bias.")
-    input_bias = network.y_embedder_x.bias.reshape(channels, 256)[:, indices].T.flatten()
+    projection_bias = cast(Tensor, network.y_embedder_x.bias)
+    input_bias = projection_bias.reshape(channels, 256)[:, indices].T.flatten()
     state_weight = network.dec_net.cond_embed.weight.view(256, channels, 384)[indices].reshape(
         -1, 384
     )

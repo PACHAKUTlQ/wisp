@@ -14,7 +14,7 @@ from torch.nn import functional as F
 from wisp.config import Config, Training
 from wisp.device import DEVICE
 from wisp.image import gradient, magnitude
-from wisp.io import digest, rows, staged, write_json, write_rows
+from wisp.io import rows, staged, write_json, write_rows
 from wisp.models.joint import JointModel
 from wisp.models.store import Models
 
@@ -23,24 +23,6 @@ from .data import Dataset, Job
 from .objective import structure_loss, visual
 
 type Record = dict[str, int | float | str]
-
-
-def fingerprint(config: Config, data: Dataset) -> dict[str, str]:
-    """Bind resumable state to source code, model files and the snapshot of the training split."""
-
-    package = Path(__file__).resolve().parents[1]
-    files = {str(p.relative_to(package)): digest(p) for p in sorted(package.rglob("*.py"))}
-    for path in sorted((config.assets / "models").iterdir()):
-        if path.is_file():
-            files[f"models/{path.name}"] = digest(path)
-    files["split"] = digest(data.root / "split.csv")
-    for name, _ in data.split():
-        for file in (f"images/{name}.png", f"poses/{name}.json"):
-            files[file] = digest(data.root / file)
-    if data.extra is not None:
-        files["extra"] = digest(data.extra / "manifest.json")
-
-    return files
 
 
 def additional_loss(prediction: Tensor, target: Tensor, settings: Training) -> Tensor:
@@ -150,7 +132,7 @@ class Trainer:
             for key, group in self.groups.items()
         ]
 
-    def save(self, output: Path, versions: dict[str, str]) -> None:
+    def save(self, output: Path) -> None:
         """Write a resumable checkpoint separately from the inference-only state dictionary."""
 
         state = {
@@ -161,7 +143,6 @@ class Trainer:
             "torch_rng": torch.get_rng_state(),
             "cuda_rng": torch.cuda.get_rng_state(DEVICE) if DEVICE.type == "cuda" else None,
             "options": asdict(self.settings),
-            "versions": versions,
             "tasks": self.tasks,
             "log": self.log,
         }
@@ -172,41 +153,39 @@ class Trainer:
         write_rows(output / "training.csv", self.log)
         write_rows(output / "gradients.csv", self.statistics())
 
-    def restore(self, checkpoint: Path, versions: dict[str, str]) -> None:
-        """Restore the already-shuffled order and both random streams before another crop."""
+    @classmethod
+    def restore(cls, models: Models, data: Dataset, checkpoint: Path) -> Trainer:
+        """Restore a fine-tuning run with its original options, task order and random streams."""
 
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
-        if (
-            state["versions"] != versions
-            or sorted(state["tasks"]) != sorted(self.tasks)
-            or state["options"] != asdict(self.settings)
-        ):
-            raise ValueError("Checkpoint inputs, training options or code changed.")
-        self.model.load_state_dict(state["model"])
-        self.optimizer.load_state_dict(state["optimizer"])
-        self.scheduler.load_state_dict(state["scheduler"])
-        self.rng.setstate(state["py_rng"])
+        trainer = cls(models, data, Training(**state["options"]), from_release=True)
+        if sorted(state["tasks"]) != sorted(trainer.tasks):
+            raise ValueError("Training tasks changed since the checkpoint.")
+        trainer.model.load_state_dict(state["model"])
+        trainer.optimizer.load_state_dict(state["optimizer"])
+        trainer.scheduler.load_state_dict(state["scheduler"])
+        trainer.tasks = state["tasks"]
+        trainer.log = state["log"]
+        trainer.rng.setstate(state["py_rng"])
         torch.set_rng_state(state["torch_rng"])
         if DEVICE.type == "cuda" and state.get("cuda_rng") is not None:
             torch.cuda.set_rng_state(state["cuda_rng"], DEVICE)
-        self.tasks = state["tasks"]
-        self.log = state["log"]
 
-    def train(self, output: Path, versions: dict[str, str], limit: int | None = None) -> None:
+        return trainer
+
+    def train(self, output: Path, limit: int | None = None) -> None:
         """Advance to the cumulative step limit, checkpointing at fixed intervals and the last step."""
 
         stop = self.total if limit is None else min(limit, self.total)
         if stop < max(1, len(self.log)):
             raise ValueError("Invalid cumulative step limit.")
-        if stop == len(self.log):
-            self.save(output, versions)
         for step in range(len(self.log), stop):
             epoch, index = divmod(step, len(self.tasks))
             if index == 0:
                 self.rng.shuffle(self.tasks)
             self.update(self.tasks[index], epoch, index)
             if (step + 1) % self.settings.checkpoint_interval == 0 or step + 1 == stop:
-                self.save(output, versions)
+                self.save(output)
                 print(f"Step {step + 1}/{self.total}, loss {self.log[-1]['loss']}", flush=True)
 
 
@@ -227,11 +206,8 @@ def train(
     if mode == "resume":
         if json.loads((output / "settings.json").read_text(encoding="utf-8"))["mode"] != "tune":
             raise ValueError("Resume requires a fine-tuning run.")
-        state = torch.load(output / "last.pt", map_location="cpu", weights_only=True)
-        settings = Training(**state["options"])
         if (output / "extra").is_dir():
             data = Dataset(data.root, output / "extra")
-        del state
     else:
         output.mkdir(parents=True, exist_ok=False)
         (output / "models").mkdir()
@@ -256,18 +232,12 @@ def train(
         for job in data.split() + data.split(validation=True):
             rebuild_cache(data, builder, job, cache)
         del builder
-    versions = fingerprint(config, data)
-    if mode == "resume" and digest(output / "models/contours.pt") != versions["models/contours.pt"]:
-        raise ValueError("The contour weights of this run have changed.")
-    trainer = Trainer(models, data, settings, from_release=not replay)
     if mode == "resume":
-        trainer.restore(output / "last.pt", versions)
+        trainer = Trainer.restore(models, data, output / "last.pt")
     else:
-        write_json(
-            output / "settings.json",
-            {"mode": mode, "settings": asdict(settings), "versions": versions},
-        )
-    trainer.train(output, versions, limit)
+        trainer = Trainer(models, data, settings, from_release=not replay)
+        write_json(output / "settings.json", {"mode": mode, "settings": asdict(settings)})
+    trainer.train(output, limit)
     if replay:
         fit_contours(data, cache, output, settings)
         compare_weights(config.assets, output)

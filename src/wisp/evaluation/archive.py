@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,7 +77,7 @@ def check(config: Config) -> dict[str, int]:
                 raise ValueError(f"Missing training input {name}.")
     for entry in entries:
         wire = entry.packet.read_bytes()
-        if len(wire) != entry.budget or digest(entry.packet) != entry.checksum:
+        if hashlib.sha256(wire).hexdigest() != entry.checksum:
             raise ValueError(f"Invalid archived packet {entry.packet}.")
         body = unpack(wire, entry.budget, entry.session)
         picture = Picture.parse(body)

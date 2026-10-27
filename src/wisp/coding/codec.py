@@ -30,7 +30,7 @@ from .color import apply_anchors, calibration_shape, color_anchors
 from .compatibility import adapter_strength, baseline_candidates, density, flow, render_prior
 from .framing import CAPACITY, pack, unpack
 from .packet import COMPATIBLE, DENSE, SPARSE, Picture
-from .people import compare_poses, locate, person_fields, trusted
+from .people import compare_poses, locate, person_fields
 from .residual import (
     apply_residuals,
     correct_people,
@@ -181,7 +181,7 @@ def compatible_choice(
     previous = candidates[int(values.argmin())]
     visual = portfolio_costs(models, ref, previous.image, current.image, draft.geometry)
     pose = compare_poses(models, detections, previous.image, current.image)
-    scores = combine_costs(visual, len(trusted(detections)), pose)
+    scores = combine_costs(visual, pose)
 
     return current if scores[1] <= scores[0] else previous
 

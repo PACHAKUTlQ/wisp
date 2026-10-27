@@ -155,7 +155,7 @@ class AttnBlock(nn.Module):
 class Encoder(nn.Module):
     """Convolutional source transform producing one vector per coding site."""
 
-    def __init__(self, ch: int, z_ch: int, ds: int, up2x: bool, light: bool = False) -> None:
+    def __init__(self, ch: int, z_ch: int, ds: int, up2x: bool) -> None:
         """Assemble the stride-dependent feature pyramid and attention layers."""
 
         super().__init__()
@@ -215,13 +215,11 @@ class Encoder(nn.Module):
 class Decoder(nn.Module):
     """Lightweight conditioning decoder used by both synthesis paths."""
 
-    def __init__(self, out_ch: int, z_ch: int, ds: int, up2x: bool, light: bool = False) -> None:
+    def __init__(self, out_ch: int, z_ch: int) -> None:
         """Build the compatible attention stack for the fixed effective stride."""
 
         super().__init__()
         self.conv_in = nn.Conv2d(z_ch, out_ch, kernel_size=3, stride=1, padding=1)
-        if ds not in (16, 32) or not light:
-            raise ValueError("Expected the CoD-Lite stride-16 architecture.")
         self.block = nn.Sequential(
             ResnetBlock(in_channels=out_ch, out_channels=out_ch),
             AttnBlock(out_ch, patch_size=32),
@@ -260,6 +258,6 @@ class Conditioning(nn.Module):
         super().__init__()
         if bits != 8 or (stride, upsample) not in ((16, True), (32, False)) or not light:
             raise ValueError("Unsupported conditioning architecture.")
-        self.encoder = Encoder(128, 128, stride, upsample, light=light)
+        self.encoder = Encoder(128, 128, stride, upsample)
         self.bottleneck = Codebook(1 << bits)
-        self.decoder = Decoder(width, 128, stride, upsample, light=light)
+        self.decoder = Decoder(width, 128)

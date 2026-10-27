@@ -21,17 +21,11 @@ COMPATIBLE = range(0xB0, 0xC0)
 def encode_indices(indices: Tensor) -> bytes:
     """Serialize a rectangular grid in row-major order at the current eight-bit precision."""
 
-    if (
-        indices.ndim != 2
-        or indices.numel() == 0
-        or indices.is_floating_point()
-        or indices.is_complex()
-        or indices.min() < 0
-        or indices.max() > 255
-    ):
+    values = indices.detach().cpu()
+    if values.is_floating_point() or values.is_complex() or values.min() < 0 or values.max() > 255:
         raise ValueError("Expected unsigned byte indices.")
 
-    return indices.detach().cpu().byte().contiguous().numpy().tobytes()
+    return values.byte().numpy().tobytes()
 
 
 def decode_indices(data: bytes, shape: Shape) -> Tensor:

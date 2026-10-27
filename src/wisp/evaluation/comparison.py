@@ -72,9 +72,10 @@ def scores(path: Path, method: str) -> dict[Job, Row]:
 class Evaluator:
     """Measure independent full-image, target and environment scores against a fixed archive."""
 
-    def __init__(self, assets: Path) -> None:
+    def __init__(self, assets: Path, *, archive: bool) -> None:
         """Read evaluation-only annotations after the decoding process has finished."""
 
+        self.archive = archive
         self.data = Dataset(assets / "data")
         self.distance = Distance(assets / "models")
         self.targets = {
@@ -118,19 +119,22 @@ class Evaluator:
             "roi_miss": region["missed"],
         }
         old = self.reference[key, budget]
-        rgb = hashlib.sha256(image.tobytes()).hexdigest()
-        wire = digest(receipt.packet)
         record: Record = {
             "id": key,
             "budget": budget,
             "job": receipt.session,
-            "wire_sha256": wire,
-            "rgb_sha256": rgb,
             "bytes": receipt.packet.stat().st_size,
             "strict": int(self.nature[key]["strict"]),
-            "same_rgb": int(rgb == old["rgb"]),
-            "same_wire": int(wire == old["wire"]),
         }
+        if self.archive:
+            rgb = hashlib.sha256(image.tobytes()).hexdigest()
+            wire = digest(receipt.packet)
+            record.update(
+                wire_sha256=wire,
+                rgb_sha256=rgb,
+                same_rgb=int(rgb == old["rgb"]),
+                same_wire=int(wire == old["wire"]),
+            )
         local = {k: nature[k] for k in ("f1", "extra", "miss", "hf", "ssim", "psnr")}
         for label, values, baseline in (
             ("full", full, old),
@@ -152,7 +156,8 @@ def summarize(records: list[Record]) -> dict[int, dict[str, float]]:
         group = [r for r in records if r["budget"] == budget]
         values: dict[str, float] = {"n": len(group)}
         for flag in ("strict", "same_rgb", "same_wire"):
-            values[flag] = sum(int(r[flag]) for r in group)
+            if flag in group[0]:
+                values[flag] = sum(int(r[flag]) for r in group)
         for key in group[0]:
             if key.endswith("_delta"):
                 deltas = [
@@ -198,7 +203,7 @@ def compare(
         max_workers=1, mp_context=multiprocessing.get_context("spawn")
     ) as pool:
         pool.submit(receive_all, config, run, receipts).result()
-    evaluator = Evaluator(config.assets)
+    evaluator = Evaluator(config.assets, archive=archive)
     records = [evaluator.score(e.name, r) for e, r in zip(selected, receipts, strict=True)]
     write_rows(output / "scores.csv", records)
     write_json(output / "summary.json", summarize(records))
