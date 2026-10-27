@@ -55,7 +55,7 @@ def inspect(models: Models, frame: Picture, budget: int, output: Path) -> Path:
     mode = (
         "compatible"
         if frame.version in COMPATIBLE
-        else "phase"
+        else "dense"
         if frame.version == DENSE
         else "sparse"
     )

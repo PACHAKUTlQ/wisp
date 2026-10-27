@@ -203,7 +203,7 @@ class Codec:
         budget: int | None = None,
         compatible: bool = False,
     ) -> bytes:
-        """Encode a full field of view into one W44 packet, optionally ranking compatible modes."""
+        """Encode a full field of view into one WISP packet, optionally ranking compatible modes."""
 
         limit = self.config.budget if budget is None else budget
         if limit not in CAPACITY:
