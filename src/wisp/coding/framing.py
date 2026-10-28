@@ -172,7 +172,9 @@ def reconstruct(seen: dict[int, bytes], count: int, payload_size: int) -> tuple[
     return (b"".join(rows[i] for i in range(count)), len(missing))
 
 
-def _decode_group(group_id: str, wire: bytes, key: bytes, width: int) -> tuple[bytes, int, int, int]:
+def _decode_group(
+    group_id: str, wire: bytes, key: bytes, width: int
+) -> tuple[bytes, int, int, int]:
     """Verify a complete group after row repair and bounded erasure recovery."""
 
     payload_size = width - 7

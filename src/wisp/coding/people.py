@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from itertools import batched
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import torch
@@ -68,8 +68,10 @@ def encode_people(people: Sequence[Detection], size: Shape, max_people: int) -> 
 def iter_people(buf: bytes) -> Iterator[tuple[int, int, int, int, int]]:
     """Yield head, hip and box width values in the transmitted order."""
 
-    for x, y, u, v, width in batched(buf, 5, strict=True):
-        yield x, y, u, v, width
+    yield from cast(
+        Iterator[tuple[int, int, int, int, int]],
+        batched(buf, 5, strict=True),
+    )
 
 
 def person_fields(hw: Shape, buf: bytes) -> Tensor:
