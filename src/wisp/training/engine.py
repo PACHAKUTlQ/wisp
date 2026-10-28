@@ -19,7 +19,7 @@ from wisp.models.joint import JointModel
 from wisp.models.store import Models
 
 from .contours import fit_contours, rebuild_cache
-from .data import Dataset, Job
+from .data import Dataset, FieldDataset, Job
 from .objective import structure_loss, visual
 
 type Record = dict[str, int | float | str]
@@ -190,30 +190,34 @@ class Trainer:
 
 
 def train(
-    config: Config, run: str, mode: str, *, extra: Path | None = None, limit: int | None = None
+    config: Config,
+    run: str,
+    mode: str,
+    *,
+    dataset: Path | None = None,
+    limit: int | None = None,
 ) -> Path:
-    """Run a clean replay, cache rebuild, fine-tuning pass or continuation in its own directory."""
+    """Train or resume a manifest-backed experiment, or reproduce the archived release."""
 
     if mode not in {"resume", "replay", "rebuild", "tune"}:
         raise ValueError("Unknown training mode.")
-    if extra is not None and mode != "tune" or limit is not None and mode not in {"tune", "resume"}:
-        raise ValueError("Invalid training options for this mode.")
+
     output = config.run(run)
     models = Models(config)
-    data = Dataset(config.assets / "data")
     replay = mode in {"replay", "rebuild"}
     settings = config.training
+    snapshot = output / "dataset.csv"
+    data: Dataset
+
     if mode == "resume":
-        if json.loads((output / "settings.json").read_text(encoding="utf-8"))["mode"] != "tune":
+        metadata = json.loads((output / "settings.json").read_text(encoding="utf-8"))
+        if metadata["mode"] != "tune":
             raise ValueError("Resume requires a fine-tuning run.")
-        if (output / "extra").is_dir():
-            data = Dataset(data.root, output / "extra")
+
+        data = FieldDataset.load(models, snapshot)
     else:
-        output.mkdir(parents=True, exist_ok=False)
-        (output / "models").mkdir()
-        if extra is not None:
-            data = data.extend(extra, output / "extra", Models(config))
         if replay:
+            data = Dataset(config.assets / "data")
             settings = replace(
                 settings,
                 epochs=2,
@@ -224,7 +228,16 @@ def train(
                 all_rates=False,
             )
         else:
+            manifest = dataset or config.assets / "datasets" / "field" / "manifest.csv"
+            data = FieldDataset.load(models, manifest)
+
+        output.mkdir(parents=True, exist_ok=False)
+        (output / "models").mkdir()
+
+        if isinstance(data, FieldDataset):
+            shutil.copyfile(data.images.manifest, snapshot)
             shutil.copyfile(models.root / "contours.pt", output / "models/contours.pt")
+
     cache = data.root / "cache"
     if mode == "rebuild":
         cache = output / "cache"

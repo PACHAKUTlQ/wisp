@@ -169,7 +169,7 @@ def measure(
         raise ValueError(f"No valid SSIM centers at {box}")
     luma = np.array([0.299, 0.587, 0.114])
     h, g = [(z - gf(z, 1.2, radius=4))[win] for z in (a @ luma, b @ luma)]
-    counts = {
+    counts: Scores = {
         "pixels": (X - x) * (Y - y),
         "ref_edges": nr,
         "dec_edges": nd,

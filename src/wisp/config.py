@@ -21,7 +21,7 @@ class Training:
     extra_fake: float = 0.0
     extra_miss: float = 0.0
     all_rates: bool = False
-    checkpoint_interval: int = 10
+    checkpoint_interval: int = 1000
     contour_seed: int = 6733
     crop_seed: int = 108
     contour_steps: int = 850

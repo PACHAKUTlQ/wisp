@@ -22,9 +22,16 @@ def parser() -> argparse.ArgumentParser:
         default=os.environ.get("WISP_DEVICE", "auto"),
         help="Execution device: auto, cpu, cuda or cuda:N.",
     )
-    root.set_defaults(extra=None, limit=None, run=None, compatible=False)
+    root.set_defaults(dataset=None, limit=None, run=None, compatible=False)
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="Check all migrated assets and archived packets.")
+    prepare = commands.add_parser(
+        "prepare", help="Index source images and create fixed dataset partitions."
+    )
+    prepare.add_argument("--seed", type=int, default=6724)
+    prepare.add_argument("--groups", type=Path, help="Optional path-to-group CSV.")
+    summary = commands.add_parser("dataset", help="Summarize a prepared image dataset.")
+    summary.add_argument("--dataset", type=Path)
     for name, description in (
         ("send", "Encode a photo into one packet."),
         ("compat-send", "Compare compatible and current encoders before choosing a packet."),
@@ -53,9 +60,7 @@ def parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=description)
         command.add_argument("run")
         if name == "tune":
-            command.add_argument(
-                "--extra", type=Path, help="Training CSV with path, event and split columns."
-            )
+            command.add_argument("--dataset", type=Path, help="Use a custom dataset manifest.")
         if name in {"tune", "resume"}:
             command.add_argument("--limit", type=int, help="Cumulative optimizer step limit.")
     for name in ("validate", "feedback"):
@@ -64,7 +69,10 @@ def parser() -> argparse.ArgumentParser:
             help="Score development photos "
             + ("with packet refinement." if name == "feedback" else "before refinement."),
         )
-        validation.add_argument("--run")
+        validation.add_argument("--run", required=True)
+        validation.add_argument("--split", choices=("validation", "test"), default="validation")
+        validation.add_argument("--source")
+        validation.add_argument("--limit", type=int, help="Maximum number of images.")
     for name in ("archive", "compare"):
         evaluation = commands.add_parser(
             name,
@@ -135,6 +143,17 @@ def dispatch(config: Config, args: argparse.Namespace) -> Path | str:
             from wisp.evaluation.archive import check
 
             return json.dumps(check(config))
+        case "prepare":
+            from wisp.dataset import prepare
+
+            return prepare(config.assets, seed=args.seed, groups=args.groups)
+        case "dataset":
+            from wisp.dataset import ImageDataset
+
+            manifest = args.dataset or config.assets / "datasets" / "field" / "manifest.csv"
+            data = ImageDataset(config.assets, manifest)
+
+            return json.dumps(data.summary(), indent=2)
         case "tune" | "resume" | "replay" | "rebuild":
             from wisp.training.engine import train
 
@@ -142,13 +161,20 @@ def dispatch(config: Config, args: argparse.Namespace) -> Path | str:
                 config,
                 args.run,
                 args.command,
-                extra=args.extra,
+                dataset=args.dataset,
                 limit=args.limit,
             )
         case "validate" | "feedback":
             from wisp.evaluation.development import validate
 
-            return validate(config, args.run, feedback=args.command == "feedback")
+            return validate(
+                config,
+                args.run,
+                feedback=args.command == "feedback",
+                split=args.split,
+                source=args.source,
+                limit=args.limit,
+            )
         case "archive" | "compare":
             from wisp.evaluation.comparison import compare
 

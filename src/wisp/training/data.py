@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import random
-import struct
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +11,7 @@ from torch import Tensor
 from wisp.coding.baseline import baseline_grid
 from wisp.coding.framing import CAPACITY
 from wisp.coding.people import encode_people, iter_people, locate
+from wisp.dataset import ImageDataset
 from wisp.image import resize, tensor
 from wisp.io import rows, write_json
 from wisp.models.store import Models
@@ -21,39 +20,27 @@ from wisp.types import Detection, Shape
 type Job = tuple[str, int]
 
 
-def image_hash(frame: Image.Image) -> str:
-    """Use canonical RGB bytes and dimensions to recognize exact duplicates."""
-
-    return hashlib.sha256(struct.pack(">II", *frame.size) + frame.tobytes()).hexdigest()
-
-
 @dataclass(frozen=True, slots=True)
 class Dataset:
-    """Access normalized images, source-only detections and the historical split in CSV order."""
+    """Provide release-compatible training samples and rate-conditioned crops."""
 
     root: Path
-    extra: Path | None = None
 
     def image(self, key: str, size: int = 192) -> Image.Image:
-        """Read a source frame at the requested long edge using the release resampler."""
+        """Read a release image at the requested long edge."""
 
-        folder = self.extra if key.startswith("n") else self.root / "images"
-        if folder is None or not key.isalnum():
-            raise ValueError(f"Invalid sample key {key!r}.")
-        with Image.open(folder / f"{key}.png") as image:
+        with Image.open(self.root / "images" / f"{key}.png") as image:
             return resize(image, size)
 
     def poses(self, key: str) -> list[Detection]:
-        """Read cached detections expressed in the native output coordinates."""
+        """Read release detections in native output coordinates."""
 
-        folder = self.extra if key.startswith("n") else self.root / "poses"
-        if folder is None or not key.isalnum():
-            raise ValueError(f"Missing detection path for {key!r}.")
+        path = self.root / "poses" / f"{key}.json"
 
-        return json.loads((folder / f"{key}.json").read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
 
     def split(self, *, validation: bool = False) -> list[Job]:
-        """Assign every eleventh release ID to the holdout independently of CSV order."""
+        """Reproduce the original release partition and its assigned budgets."""
 
         return [
             (row["id"], int(row["budget"]))
@@ -63,50 +50,13 @@ class Dataset:
         ]
 
     def jobs(self, all_rates: bool) -> list[Job]:
-        """Expand optional training-only data without leaking archive images into the split."""
+        """Expand the training partition across the configured rate profiles."""
 
         tasks = self.split()
         if all_rates:
-            tasks = [(k, b) for k, _ in tasks for b in CAPACITY]
-        if self.extra is not None:
-            manifest = json.loads((self.extra / "manifest.json").read_text(encoding="utf-8"))
-            for item in manifest:
-                key = item["id"]
-                if not key.isalnum() or not key.startswith("n"):
-                    raise ValueError("Invalid extension key.")
-                tasks.extend((key, b) for b in CAPACITY)
+            return [(key, budget) for key, _ in tasks for budget in CAPACITY]
 
         return tasks
-
-    def extend(self, manifest: Path, target: Path, models: Models) -> Dataset:
-        """Snapshot private training images and detections within a new run, retaining event IDs."""
-
-        original = {
-            image_hash(self.image(p.stem, 512)) for p in (self.root / "images").glob("*.png")
-        }
-        target.mkdir(parents=True, exist_ok=False)
-        records = []
-        for index, row in enumerate(rows(manifest)):
-            event = row["event"].strip()
-            if not event or row["split"] != "train":
-                raise ValueError("Every extra photo must have an event and a train split.")
-            with Image.open(manifest.parent / row["path"]) as source:
-                image = resize(source, 512)
-            identity = image_hash(image)
-            if identity in original or min(resize(image).size) < 48:
-                raise ValueError(f"Duplicate or narrow image at manifest row {index + 2}.")
-            original.add(identity)
-            key = f"n{index:06d}"
-            photo = target / f"{key}.png"
-            poses = target / f"{key}.json"
-            image.save(photo)
-            write_json(poses, locate(models, image))
-            records.append({"id": key, "event": event})
-        if not records:
-            raise ValueError("Empty training extension.")
-        write_json(target / "manifest.json", records)
-
-        return Dataset(self.root, target)
 
     def crop(
         self, job: Job, epoch: int, whole: bool, rng: random.Random
@@ -114,8 +64,9 @@ class Dataset:
         """Crop at the full-frame token density and remap only people whose head remains visible."""
 
         key, budget = job
-        reference = tensor(self.image(key))
-        frame = tensor(self.image(key, 320))
+        source = self.image(key, 512)
+        reference = tensor(resize(source))
+        frame = tensor(resize(source, 320))
         height, width = reference.shape[2:]
         grid = baseline_grid((width, height), CAPACITY[budget])
         geometry = encode_people(self.poses(key), (height, width), 6)
@@ -152,3 +103,48 @@ class Dataset:
                 )
 
         return frame, small, bytes(people), (side, side)
+
+
+@dataclass(frozen=True, slots=True)
+class FieldDataset(Dataset):
+    """Adapt a shared image manifest to the rate-conditioned training interface."""
+
+    images: ImageDataset
+    models: Models
+
+    @classmethod
+    def load(cls, models: Models, manifest: Path) -> FieldDataset:
+        """Bind a manifest to the shared detection cache and active model workspace."""
+
+        assets = models.config.assets
+        images = ImageDataset(assets, manifest)
+
+        return cls(assets / "datasets" / "field", images, models)
+
+    def image(self, key: str, size: int = 192) -> Image.Image:
+        """Read a reference derived from the canonical encoder input."""
+
+        return self.images.image(key, size)
+
+    def poses(self, key: str) -> list[Detection]:
+        """Compute source detections on first access and share them across experiments."""
+
+        path = self.root / "poses" / f"{key}.json"
+        if path.exists():
+            return json.loads(path.read_text(encoding="utf-8"))
+
+        detections = locate(self.models, self.image(key, 512))
+        write_json(path, detections)
+
+        return detections
+
+    def split(self, *, validation: bool = False) -> list[Job]:
+        """Assign a stable, approximately uniform rate to each training image."""
+
+        samples = self.images.select("validation" if validation else "train")
+        budgets = tuple(CAPACITY)
+
+        if validation:
+            return [(sample.id, budget) for sample in samples for budget in budgets]
+
+        return [(sample.id, budgets[int(sample.id[:8], 16) % len(budgets)]) for sample in samples]

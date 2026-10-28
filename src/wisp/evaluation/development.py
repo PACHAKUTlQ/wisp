@@ -1,58 +1,86 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import torch
 
 from wisp.coding.analysis import generate
-from wisp.coding.codec import choose
-from wisp.coding.framing import pack
+from wisp.coding.codec import Codec, choose
+from wisp.coding.framing import CAPACITY, pack
 from wisp.config import Config
-from wisp.device import DEVICE
-from wisp.image import tensor, to_image
+from wisp.image import resize, tensor, to_image
 from wisp.io import write_rows
-from wisp.models.joint import JointModel
-from wisp.models.store import Models
-from wisp.training.data import Dataset
+from wisp.training.data import FieldDataset
 
 from .metrics import directional, grad, metrics, unmatched
 
+type EvaluationSplit = Literal["validation", "test"]
+
 
 @torch.no_grad()
-def validate(config: Config, run: str | None, *, feedback: bool) -> Path:
-    """Compare initialization and trained weights on the holdout with optional packet corrections."""
+def validate(
+    config: Config,
+    run: str,
+    *,
+    feedback: bool,
+    split: EvaluationSplit = "validation",
+    source: str | None = None,
+    limit: int | None = None,
+) -> Path:
+    """Evaluate an experiment on its fixed holdout across all supported packet budgets."""
 
-    models = Models(config, run)
-    data = Dataset(config.assets / "data")
-    output = config.run(run) if run else config.runs / "frozen"
-    _ = models.backbone, models.judge
-    torch.manual_seed(config.training.seed)
-    initial = JointModel(models).to(DEVICE).eval().requires_grad_(False)
+    output = config.run(run)
+    codec = Codec(config, run)
+    models = codec.models
+    data = FieldDataset.load(models, output / "dataset.csv")
+    samples = data.images.select(split, source=source)
+
+    if limit is not None:
+        if limit < 1:
+            raise ValueError("Image limit must be positive.")
+        samples = samples[:limit]
+
+    if not samples:
+        raise ValueError("No images match the requested evaluation selection.")
+
+    mode = "feedback" if feedback else "preview"
+    folder = output / "evaluation" / split / mode
     records: list[dict[str, object]] = []
-    for key, budget in data.split(validation=True):
-        reference = data.image(key)
+
+    for index, sample in enumerate(samples, start=1):
+        key = sample.id
+        frame = data.image(key, 512)
+        reference = resize(frame)
         original = grad(reference)
-        for name, model in (("init", initial), ("joint", models.joint)):
+        detections = data.poses(key)
+        pixels = reference.width * reference.height
+
+        for budget in CAPACITY:
             draft = generate(
                 models,
-                data.image(key, 512),
+                frame,
                 budget,
-                data.poses(key),
+                detections,
                 config.passes if feedback else 0,
-                model,
             )
             image = to_image(draft.preview)
-            extra: dict[str, object] = {}
+            packet_bytes: int | None = None
+            changes: int | None = None
+
             if feedback:
                 candidate = choose(models, tensor(reference), budget, draft)
-                session = 6_700_000_000 + 100_000 * budget + 100 * ord(key[0]) + int(key[1:])
+                session = (int(key[:12], 16) << 16) | budget
                 wire = pack(candidate.body, budget, session)
-                folder = output / "development" / name / str(budget)
-                folder.mkdir(exist_ok=True, parents=True)
-                (folder / f"{key}.wire").write_bytes(wire)
-                image = candidate.image
-                image.save(folder / f"{key}.png")
-                extra = {"changes": draft.changes}
+                packet_bytes = len(wire)
+                image = codec.decode(wire, session, budget=budget).image
+                changes = draft.changes
+
+                destination = folder / str(budget)
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / f"{key}.wire").write_bytes(wire)
+                image.save(destination / f"{key}.png")
+
             quality = metrics(reference, image)
             received = grad(image)
             edges = directional(
@@ -62,11 +90,18 @@ def validate(config: Config, run: str | None, *, feedback: bool) -> Path:
                 unmatched(original, received),
                 (0, 0, *image.size),
             )
+
             records.append(
                 {
                     "id": key,
+                    "source": sample.source,
+                    "group": sample.group,
+                    "split": split,
+                    "width": reference.width,
+                    "height": reference.height,
                     "budget": budget,
-                    "model": name,
+                    "packet_bytes": packet_bytes,
+                    "bpp": 8 * packet_bytes / pixels if packet_bytes is not None else None,
                     "vq": draft.indices.numel(),
                     "ssim": quality["ssim"],
                     "psnr": quality["psnr"],
@@ -74,10 +109,18 @@ def validate(config: Config, run: str | None, *, feedback: bool) -> Path:
                     "f1": edges["dir_f1"],
                     "extra": edges["added"],
                     "miss": edges["missed"],
-                    **extra,
+                    "changes": changes,
                 }
             )
-    target = output / ("feedback.csv" if feedback else "validation.csv")
+
+        if index % 10 == 0 or index == len(samples):
+            print(f"{mode}: {index}/{len(samples)} images", flush=True)
+
+    suffix = source or "all"
+    if limit is not None:
+        suffix = f"{suffix}-{limit}"
+
+    target = folder / f"{suffix}.csv"
     write_rows(target, records)
 
     return target
