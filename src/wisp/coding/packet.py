@@ -4,43 +4,42 @@ import math
 import struct
 from dataclasses import dataclass
 
-import torch
 from torch import Tensor
 
 from wisp.device import DEVICE
+from wisp.models.entropy import Checkerboard
 from wisp.types import Shape
 
 from .color import calibration_shape, overhead
+from .entropy import LENGTH, SideInfo, TokenStream
+from .rans import STATE_BYTES
 from .sampling import density_size
 
 SPARSE = 0xE6
 DENSE = 0xE7
 COMPATIBLE = range(0xB0, 0xC0)
+COMPRESSED = {SPARSE: 0xE8, DENSE: 0xE9}
+PROFILES = {version: profile for profile, version in COMPRESSED.items()}
+PREFIX = struct.Struct(">7B")
+SPARSE_FIELDS = struct.Struct(">2B")
+DENSE_FIELDS = struct.Struct(">3B")
 
 
-def encode_indices(indices: Tensor) -> bytes:
-    """Serialize a rectangular grid in row-major order at the current eight-bit precision."""
+def fixed_bytes(profile: int, geometry: bytes, control_bytes: int) -> int:
+    """Reserve header, geometry, density and two appearance words per person."""
 
-    values = indices.detach().cpu()
-    if values.is_floating_point() or values.is_complex() or values.min() < 0 or values.max() > 255:
-        raise ValueError("Expected unsigned byte indices.")
+    suffix = DENSE_FIELDS if profile == DENSE else SPARSE_FIELDS
 
-    return values.byte().numpy().tobytes()
-
-
-def decode_indices(data: bytes, shape: Shape) -> Tensor:
-    """Copy the index bytes into writable storage owned by the resulting tensor."""
-
-    return torch.frombuffer(bytearray(data), dtype=torch.uint8).reshape(shape).to(DEVICE)
+    return PREFIX.size + suffix.size + len(geometry) + control_bytes + 4 * (len(geometry) // 5)
 
 
 @dataclass(frozen=True, slots=True)
-class Picture:
-    """Fields of one unpacked image. Shapes are height first, coordinates are x first."""
+class Packet:
+    """Represent wire fields independently of the weights needed to recover the VQ grid."""
 
-    version: int
+    profile: int
     size: Shape
-    indices: Tensor
+    tokens: TokenStream
     geometry: bytes
     controls: bytes
     calibration: bytes
@@ -54,43 +53,73 @@ class Picture:
     uses_actions: bool = False
 
     @property
+    def version(self) -> int:
+        """Encode the correction profile and VQ representation in one version byte."""
+
+        return COMPRESSED[self.profile] if self.tokens.compressed else self.profile
+
+    @property
     def mode(self) -> int:
         """Return the compatibility sampling mode or the joint sampling mode."""
 
-        return (self.version - 0xB0) % 4 if self.version in COMPATIBLE else 2
+        return (self.profile - 0xB0) % 4 if self.profile in COMPATIBLE else 2
+
+    def allocation(self) -> dict[str, int | float]:
+        """Report complete stream sizes, separating token counts from transmitted bytes."""
+
+        count = math.prod(self.tokens.shape)
+
+        return {
+            "header": PREFIX.size + (DENSE_FIELDS if self.profile == DENSE else SPARSE_FIELDS).size,
+            "geometry": len(self.geometry),
+            "controls": len(self.controls),
+            "vq": self.tokens.cost,
+            "vq_tokens": count,
+            "vq_bpt": 8 * self.tokens.cost / count,
+            "vq_saved": self.tokens.savings,
+            "vq_compressed": int(self.tokens.compressed),
+            "calibration": len(self.calibration),
+            "appearance": len(self.appearance),
+            "markers": len(self.anchors),
+            "patches": 3 * len(self.patches),
+            "actions": 2 * len(self.actions),
+            "evidence": len(self.evidence),
+            "padding": self.padding,
+        }
+
+    def picture(self, model: Checkerboard | None = None) -> Picture:
+        """Decode only the token stream and transfer its indices to the image renderer."""
+
+        indices = self.tokens.decode(SideInfo(self.size, self.geometry, self.controls), model)
+
+        return Picture(self, indices.to(DEVICE))
 
     def to_bytes(self, capacity: int) -> bytes:
-        """Serialize the active formats and preserve zero padding for archived bitstreams."""
+        """Serialize the selected streams and pad only after checking their combined size."""
 
-        height, width = self.size
-        rows, cols = self.indices.shape
-        prefix = bytes(
-            [
-                self.version,
-                width,
-                height,
-                cols,
-                rows,
-                len(self.geometry) // 5,
-                len(self.anchors) // 4,
-            ]
+        prefix = PREFIX.pack(
+            self.version,
+            *self.size[::-1],
+            *self.tokens.shape[::-1],
+            len(self.geometry) // 5,
+            len(self.anchors) // 4,
         )
-        if self.version == DENSE:
-            suffix = bytes([*self.grid, len(self.evidence) // 4])
+        if self.profile == DENSE:
+            suffix = DENSE_FIELDS.pack(*self.grid, len(self.evidence) // 4)
         else:
             count = (
                 len(self.actions)
                 if self.actions or self.uses_actions
                 else 128 + len(self.evidence) // 4
             )
-            suffix = bytes([len(self.patches), count])
+            suffix = SPARSE_FIELDS.pack(len(self.patches), count)
         body = b"".join(
             (
                 prefix,
                 suffix,
                 self.geometry,
                 self.controls,
-                encode_indices(self.indices),
+                self.tokens.to_bytes(),
                 self.calibration,
                 self.appearance,
                 self.anchors,
@@ -105,39 +134,13 @@ class Picture:
         return body.ljust(capacity, b"\0")
 
     @classmethod
-    def parse(cls, body: bytes) -> Picture:
-        """Read both current headers and all archived compatibility profiles with bounded slices."""
+    def parse(cls, body: bytes) -> Packet:
+        """Split all active and archived formats without loading any neural weights."""
 
-        if len(body) < 9 or body[0] not in (*COMPATIBLE, SPARSE, DENSE):
-            raise ValueError("Unknown or truncated image header.")
-        version, width, height, cols, rows, people, marks = body[:7]
-        if (
-            max(height, width) != 192
-            or min(height, width) < 24
-            or people > 6
-            or not (5 <= cols <= 60 and 5 <= rows <= 60)
-        ):
-            raise ValueError("Invalid image geometry.")
-        size = height, width
-        mode = (version - 0xB0) % 4 if version in COMPATIBLE else 2
-        if version == DENSE:
-            if len(body) < 10 or not all(2 <= x <= 30 for x in body[7:9]):
-                raise ValueError("Invalid contour grid.")
-            grid = (body[7], body[8])
-            calibration_bytes = 4 + (math.prod(grid) + 1) // 2
-            patches, observations, actions = 0, body[9], 0
-            offset = 10
-        else:
-            grid = calibration_shape(size)
-            calibration_bytes = overhead(size)
-            patches, code = body[7:9]
-            if version == SPARSE and (patches or code < 128):
-                raise ValueError("Invalid sparse header.")
-            observations, actions = (code - 128, 0) if code >= 128 else (0, code)
-            offset = 9
+        offset = 0
 
         def take(length: int) -> bytes:
-            """Consume exactly one field, rejecting a truncated section before decoding."""
+            """Consume one bounded field without interpreting the remaining padding."""
 
             nonlocal offset
             start = offset
@@ -147,9 +150,44 @@ class Picture:
 
             return body[start:offset]
 
+        version, width, height, cols, rows, people, marks = PREFIX.unpack(take(PREFIX.size))
+        profile = PROFILES.get(version, version)
+        if profile not in (*COMPATIBLE, SPARSE, DENSE):
+            raise ValueError("Unknown image profile.")
+        if (
+            max(height, width) != 192
+            or min(height, width) < 24
+            or people > 6
+            or not (5 <= cols <= 60 and 5 <= rows <= 60)
+        ):
+            raise ValueError("Invalid image geometry.")
+        size = height, width
+        mode = (profile - 0xB0) % 4 if profile in COMPATIBLE else 2
+        if profile == DENSE:
+            h, w, observations = DENSE_FIELDS.unpack(take(DENSE_FIELDS.size))
+            if not (2 <= h <= 30 and 2 <= w <= 30):
+                raise ValueError("Invalid contour grid.")
+            grid = (h, w)
+            calibration_bytes = 4 + (math.prod(grid) + 1) // 2
+            patches, actions, uses_actions = 0, 0, False
+        else:
+            grid = calibration_shape(size)
+            calibration_bytes = overhead(size)
+            patches, code = SPARSE_FIELDS.unpack(take(SPARSE_FIELDS.size))
+            if profile == SPARSE and (patches or code < 128):
+                raise ValueError("Invalid sparse header.")
+            observations, actions = (code - 128, 0) if code >= 128 else (0, code)
+            uses_actions = code < 128
+
         geometry = take(5 * people)
         controls = take(density_size(size) if mode else 0)
-        indices = decode_indices(take(rows * cols), (rows, cols))
+        compressed = version in PROFILES
+        length = rows * cols
+        if compressed:
+            (length,) = LENGTH.unpack(take(LENGTH.size))
+            if length < STATE_BYTES or length + LENGTH.size >= rows * cols:
+                raise ValueError("Invalid compressed VQ length.")
+        tokens = TokenStream((rows, cols), take(length), compressed)
         calibration = take(calibration_bytes)
         look = take(4 * people)
         anchors = take(4 * marks)
@@ -160,9 +198,9 @@ class Picture:
             raise ValueError("Nonzero padding.")
 
         return cls(
-            version,
+            profile,
             size,
-            indices,
+            tokens,
             geometry,
             controls,
             calibration,
@@ -173,5 +211,13 @@ class Picture:
             shapes,
             words,
             len(body) - offset,
-            version in COMPATIBLE and body[8] < 128,
+            uses_actions,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class Picture:
+    """Bind the parsed packet to its losslessly recovered renderer indices."""
+
+    packet: Packet
+    indices: Tensor

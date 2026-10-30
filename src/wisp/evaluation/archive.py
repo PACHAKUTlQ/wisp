@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from wisp.coding.framing import pack, unpack
-from wisp.coding.packet import DENSE, SPARSE, Picture
+from wisp.coding.packet import DENSE, SPARSE, Packet
 from wisp.config import Config
 from wisp.io import digest, rows
 from wisp.models.store import BASE_SHA, DETECTOR_SHA
@@ -80,7 +80,7 @@ def check(config: Config) -> dict[str, int]:
         if hashlib.sha256(wire).hexdigest() != entry.checksum:
             raise ValueError(f"Invalid archived packet {entry.packet}.")
         body = unpack(wire, entry.budget, entry.session)
-        picture = Picture.parse(body)
+        picture = Packet.parse(body)
         if (
             picture.version not in (DENSE, SPARSE)
             or pack(picture.to_bytes(len(body)), entry.budget, entry.session) != wire

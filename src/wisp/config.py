@@ -5,6 +5,7 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from wisp.coding.framing import CAPACITY
 
@@ -59,6 +60,7 @@ class Config:
     budget: int = 1000
     passes: int = 2
     contour_share: float = 0.36
+    vq: Literal["auto", "raw", "isolate"] = "auto"
 
     @classmethod
     def load(cls, path: Path = Path("config.json")) -> Config:
@@ -72,6 +74,9 @@ class Config:
             config = cls(**data)
         except TypeError as exc:
             raise ValueError(f"Invalid settings in {path}: {exc}") from exc
+
+        if config.vq not in ("auto", "raw", "isolate"):
+            raise ValueError("Unknown VQ allocation mode.")
         if config.assets.is_relative_to(config.runs) or config.runs.is_relative_to(config.assets):
             raise ValueError("Asset and run directories must be separate.")
         if (

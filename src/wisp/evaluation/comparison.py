@@ -13,6 +13,8 @@ import torch
 from PIL import Image
 
 from wisp.coding.codec import Codec
+from wisp.coding.framing import unpack
+from wisp.coding.packet import Packet
 from wisp.config import Config
 from wisp.device import DEVICE
 from wisp.io import Row, digest, rows, write_json, write_rows
@@ -119,11 +121,14 @@ class Evaluator:
             "roi_miss": region["missed"],
         }
         old = self.reference[key, budget]
+        wire_data = receipt.packet.read_bytes()
+        packet = Packet.parse(unpack(wire_data, budget, receipt.session))
         record: Record = {
             "id": key,
             "budget": budget,
             "job": receipt.session,
-            "bytes": receipt.packet.stat().st_size,
+            "bytes": len(wire_data),
+            **packet.allocation(),
             "strict": int(self.nature[key]["strict"]),
         }
         if self.archive:
@@ -154,7 +159,14 @@ def summarize(records: list[Record]) -> dict[int, dict[str, float]]:
     summary: dict[int, dict[str, float]] = {}
     for budget in sorted({int(r["budget"]) for r in records}):
         group = [r for r in records if r["budget"] == budget]
-        values: dict[str, float] = {"n": len(group)}
+        tokens = sum(int(r["vq_tokens"]) for r in group)
+        values: dict[str, float] = {
+            "n": len(group),
+            "vq_bpt": 8 * sum(int(r["vq"]) for r in group) / tokens,
+            "vq_saved_per_packet": statistics.mean(int(r["vq_saved"]) for r in group),
+            "entropy_fraction": statistics.mean(int(r["vq_compressed"]) for r in group),
+            "padding_per_packet": statistics.mean(int(r["padding"]) for r in group),
+        }
         for flag in ("strict", "same_rgb", "same_wire"):
             if flag in group[0]:
                 values[flag] = sum(int(r[flag]) for r in group)

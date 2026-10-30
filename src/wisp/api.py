@@ -1,5 +1,5 @@
 from wisp.coding.codec import Codec
-from wisp.coding.packet import Picture
+from wisp.coding.packet import Packet, Picture
 from wisp.config import Config, Training
 from wisp.evaluation.archive import check
 from wisp.evaluation.comparison import compare
@@ -12,6 +12,7 @@ __all__ = [
     "Codec",
     "Config",
     "Decoded",
+    "Packet",
     "Picture",
     "Training",
     "check",

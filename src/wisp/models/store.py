@@ -21,6 +21,7 @@ from .adapters import projection_weights
 from .backbone import Backbone
 from .calibration import Corrector
 from .contours import Contours
+from .entropy import Checkerboard
 from .joint import JointModel
 from .perceptual import Perceptual
 from .refinement import Prior, Reliability
@@ -113,6 +114,14 @@ class Models:
         """Load the active packet-conditioned adapters."""
 
         return load_weights(JointModel(self), self.active / "joint.pt")
+
+    @cached_property
+    def entropy(self) -> Checkerboard | None:
+        """Load the integer model only for runs that include an entropy checkpoint."""
+
+        path = self.active / "entropy.pt"
+
+        return Checkerboard.load(path) if path.is_file() else None
 
     @cached_property
     def terrain(self) -> Contours:

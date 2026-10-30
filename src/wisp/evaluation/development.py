@@ -8,6 +8,7 @@ import torch
 from wisp.coding.analysis import generate
 from wisp.coding.codec import Codec, choose
 from wisp.coding.framing import CAPACITY, pack
+from wisp.coding.packet import Packet
 from wisp.config import Config
 from wisp.image import resize, tensor, to_image
 from wisp.io import write_rows
@@ -46,6 +47,8 @@ def validate(
 
     mode = "feedback" if feedback else "preview"
     folder = output / "evaluation" / split / mode
+    if feedback and config.vq != "auto":
+        folder = folder / config.vq
     records: list[dict[str, object]] = []
 
     for index, sample in enumerate(samples, start=1):
@@ -66,11 +69,13 @@ def validate(
             )
             image = to_image(draft.preview)
             packet_bytes: int | None = None
+            packet: Packet | None = None
             changes: int | None = None
 
             if feedback:
                 candidate = choose(models, tensor(reference), budget, draft)
                 session = (int(key[:12], 16) << 16) | budget
+                packet = Packet.parse(candidate.body)
                 wire = pack(candidate.body, budget, session)
                 packet_bytes = len(wire)
                 image = codec.decode(wire, session, budget=budget).image
@@ -102,7 +107,11 @@ def validate(
                     "budget": budget,
                     "packet_bytes": packet_bytes,
                     "bpp": 8 * packet_bytes / pixels if packet_bytes is not None else None,
-                    "vq": draft.indices.numel(),
+                    **(
+                        packet.allocation()
+                        if packet
+                        else {"vq": None, "vq_tokens": draft.indices.numel()}
+                    ),
                     "ssim": quality["ssim"],
                     "psnr": quality["psnr"],
                     "hf": quality["hf_corr"],

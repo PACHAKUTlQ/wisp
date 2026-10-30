@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from wisp.coding.framing import CAPACITY
@@ -22,6 +23,11 @@ def parser() -> argparse.ArgumentParser:
         default=os.environ.get("WISP_DEVICE", "auto"),
         help="Execution device: auto, cpu, cuda or cuda:N.",
     )
+    root.add_argument(
+        "--vq",
+        choices=("auto", "raw", "isolate"),
+        help="Use recovered bytes, send raw indices, or keep recovered bytes as padding.",
+    )
     root.set_defaults(dataset=None, limit=None, run=None, compatible=False)
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="Check all migrated assets and archived packets.")
@@ -32,6 +38,25 @@ def parser() -> argparse.ArgumentParser:
     prepare.add_argument("--groups", type=Path, help="Optional path-to-group CSV.")
     summary = commands.add_parser("dataset", help="Summarize a prepared image dataset.")
     summary.add_argument("--dataset", type=Path)
+    cache = commands.add_parser("cache-entropy", help="Cache frozen VQ grids for an entropy run.")
+    cache.add_argument("run")
+    cache.add_argument("--base-run", help="Use an existing image model run as the frozen pair.")
+    cache.add_argument("--dataset", type=Path)
+    cache.add_argument(
+        "--counts",
+        type=int,
+        nargs=3,
+        default=[4000, 500, 500],
+        metavar=("LHQ", "FLOOD", "WILDFIRE"),
+    )
+    cache.add_argument("--validation-limit", type=int, help="Maximum validation images per source.")
+    entropy = commands.add_parser("train-entropy", help="Fit the checkerboard model from cache.")
+    entropy.add_argument("run")
+    entropy.add_argument("--epochs", type=int, default=12)
+    entropy.add_argument("--batch-size", type=int, default=32)
+    entropy.add_argument("--lr", type=float, default=0.001)
+    rate = commands.add_parser("rate", help="Measure coded bytes and VQ latency on validation.")
+    rate.add_argument("run")
     for name, description in (
         ("send", "Encode a photo into one packet."),
         ("compat-send", "Compare compatible and current encoders before choosing a packet."),
@@ -39,6 +64,8 @@ def parser() -> argparse.ArgumentParser:
         ("inspect", "Extract packet metadata and spatial overlays."),
     ):
         codec = commands.add_parser(name, help=description)
+        if name == "inspect":
+            codec.add_argument("--metadata-only", action="store_true", help="Skip image overlays.")
         codec.add_argument("input", type=Path)
         codec.add_argument("output", type=Path)
         codec.add_argument("--session", type=int, required=True)
@@ -123,7 +150,13 @@ def picture_command(config: Config, args: argparse.Namespace) -> Path:
         if args.command == "inspect":
             picture = codec.inspect(wire, args.session, budget=args.budget)
 
-            return inspect(codec.models, picture, args.budget or len(wire), output)
+            return inspect(
+                codec.models,
+                picture,
+                args.budget or len(wire),
+                output,
+                metadata_only=args.metadata_only,
+            )
         result = codec.decode(wire, args.session, budget=args.budget)
         with staged(output) as target:
             result.image.save(target, format="PNG")
@@ -154,6 +187,27 @@ def dispatch(config: Config, args: argparse.Namespace) -> Path | str:
             data = ImageDataset(config.assets, manifest)
 
             return json.dumps(data.summary(), indent=2)
+        case "cache-entropy":
+            from wisp.training.tokens import cache_tokens
+
+            return cache_tokens(
+                config,
+                args.run,
+                base_run=args.base_run,
+                dataset=args.dataset,
+                counts=args.counts,
+                validation_limit=args.validation_limit,
+            )
+        case "train-entropy":
+            from wisp.training.entropy import train_entropy
+
+            return train_entropy(
+                config, args.run, epochs=args.epochs, batch_size=args.batch_size, lr=args.lr
+            )
+        case "rate":
+            from wisp.evaluation.rate import evaluate_rate
+
+            return evaluate_rate(config, args.run)
         case "tune" | "resume" | "replay" | "rebuild":
             from wisp.training.engine import train
 
@@ -201,8 +255,10 @@ def main() -> None:
     args = interface.parse_args()
     try:
         config = Config.load(args.config)
+        if args.vq is not None:
+            config = replace(config, vq=args.vq)
         device = args.device
-        if args.command in {"check", "pairs", "archive"}:
+        if args.command in {"check", "pairs", "archive", "rate"}:
             device = "cpu"
         os.environ["WISP_DEVICE"] = device
         for key in (

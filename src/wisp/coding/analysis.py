@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import torch
 from PIL import Image
@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from wisp.coding.color import overhead
 from wisp.coding.framing import CAPACITY
+from wisp.coding.packet import SPARSE, fixed_bytes
 from wisp.coding.people import encode_people, person_fields
 from wisp.coding.sampling import (
     context,
@@ -48,7 +49,7 @@ def plan(reference: Tensor, detections: Sequence[Detection], budget: int) -> tup
     size = (reference.size(-2), reference.size(-1))
     height, width = size
     people = encode_people(detections, size, 6)
-    remaining = CAPACITY[budget] - 9 - overhead(size) - density_size(size) - 9 * (len(people) // 5)
+    remaining = CAPACITY[budget] - fixed_bytes(SPARSE, people, density_size(size)) - overhead(size)
     target = remaining - int(0.075 * CAPACITY[budget])
     grids = [
         (x, y) for y in range(5, 60) for x in range(5, 60) if target - 46 <= x * y <= target + 16
@@ -148,7 +149,7 @@ def polish(
     reference: Tensor,
     people: Tensor,
     passes: int = 2,
-) -> tuple[Tensor, list[Statistics], int]:
+) -> tuple[Tensor, Tensor, list[Statistics], int]:
     """Rank discrete substitutions by gradient and accept them only after local reconstruction."""
 
     table = model.table()
@@ -158,6 +159,7 @@ def polish(
     distances, neighbors = prior.topk(k, largest=False)
     base = options[:, :, 0]
     current = options.gather(-1, logits.argmax(-1, keepdim=True))[..., 0]
+    initial = current
     alternatives = table[neighbors]
     weights = importance_map(reference, people)
     rows, columns = features.shape[:2]
@@ -203,7 +205,49 @@ def polish(
         )
         current = torch.where(accepted, proposal, current)
 
-    return (current, trace, int((current != base).sum()))
+    return initial, current, trace, int((current != base).sum())
+
+
+class Selection(NamedTuple):
+    """Retain both token grids and the maps needed for an optional sender preview."""
+
+    initial: Tensor
+    indices: Tensor
+    controls: bytes
+    conditions: Tensor
+    forward: Tensor
+    backward: Tensor
+    history: list[Statistics]
+    edits: int
+
+
+@torch.no_grad()
+def select_grid(
+    models: Models,
+    model: JointModel,
+    frame: Image.Image,
+    reference: Tensor,
+    grid: Shape,
+    geometry: bytes,
+    passes: int,
+) -> Selection:
+    """Use the same width-first grid and quantized controls for cache generation and sending."""
+
+    size = reference.size(-2), reference.size(-1)
+    people = person_fields(size, geometry)
+    labels = model.labels(reference, people)
+    controls = pack_density(labels)
+    density = model.density(unpack_density(controls, control_shape(size)), people)
+    forward, backward = transport(density)
+    conditions = context(people, density, backward, grid[::-1])
+    features = preprocess(
+        models, tensor(resize(frame, 320)), backward, (grid[1] * 16, grid[0] * 16)
+    )
+    initial, indices, history, edits = polish(
+        models, model, features, conditions, forward, backward, reference, people, passes
+    )
+
+    return Selection(initial, indices, controls, conditions, forward, backward, history, edits)
 
 
 @torch.no_grad()
@@ -215,34 +259,22 @@ def generate(
     passes: int = 2,
     override: JointModel | None = None,
 ) -> Draft:
-    """Build a quantized grid and full-resolution preview from the current photo."""
+    """Render the final discrete choices and report deformation and refinement statistics."""
 
     model = override if override is not None else models.joint
     reference = tensor(resize(frame))
-    size = (reference.size(-2), reference.size(-1))
     grid, geometry = plan(reference, detections, budget)
-    people = person_fields(size, geometry)
-    labels = model.labels(reference, people)
-    controls = pack_density(labels)
-    density = model.density(unpack_density(controls, control_shape(size)), people)
-    forward, backward = transport(density)
-    conditions = context(people, density, backward, grid[::-1])
-    features = preprocess(
-        models, tensor(resize(frame, 320)), backward, (grid[1] * 16, grid[0] * 16)
-    )
-    indices, history, edits = polish(
-        models, model, features, conditions, forward, backward, reference, people, passes
-    )
-    preview = model.project(model.table()[indices], conditions, forward, 16)
+    result = select_grid(models, model, frame, reference, grid, geometry, passes)
+    preview = model.project(model.table()[result.indices], result.conditions, result.forward, 16)
 
     return Draft(
-        indices,
+        result.indices,
         preview,
         geometry,
-        controls,
-        edits,
-        history,
-        float(min(jacobian(forward).min(), jacobian(backward).min())),
+        result.controls,
+        result.edits,
+        result.history,
+        float(min(jacobian(result.forward).min(), jacobian(result.backward).min())),
     )
 
 

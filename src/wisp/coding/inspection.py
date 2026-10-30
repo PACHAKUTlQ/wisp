@@ -12,12 +12,12 @@ from wisp.types import FloatArray, Shape
 
 from .compatibility import density
 from .framing import CAPACITY
-from .packet import COMPATIBLE, DENSE, Picture
+from .packet import COMPATIBLE, DENSE, Packet
 from .people import iter_people, overlay, person_fields
 from .sampling import control_shape, unpack_density
 
 
-def observation_centers(frame: Picture) -> list[Shape]:
+def observation_centers(frame: Packet) -> list[Shape]:
     """Locate the centers of explicit residuals, grid actions and chroma observations."""
 
     stride = (frame.size[1] + 5) // 6
@@ -29,10 +29,10 @@ def observation_centers(frame: Picture) -> list[Shape]:
     return points
 
 
-def sampling_map(models: Models, frame: Picture) -> FloatArray:
+def sampling_map(models: Models, frame: Packet) -> FloatArray:
     """Recover relative sampling density using the algorithm selected by the packet header."""
 
-    if frame.version in COMPATIBLE:
+    if frame.profile in COMPATIBLE:
         if frame.mode == 0:
             return np.ones(frame.size, dtype=np.float32)
 
@@ -43,20 +43,23 @@ def sampling_map(models: Models, frame: Picture) -> FloatArray:
     return as_array(models.joint.density(labels, fields))[0, 0]
 
 
-def inspect(models: Models, frame: Picture, budget: int, output: Path) -> Path:
+def inspect(
+    models: Models, frame: Packet, budget: int, output: Path, *, metadata_only: bool = False
+) -> Path:
     """Save the decoded spatial metadata, geometry overlay and density preview."""
 
     points = observation_centers(frame)
     output.parent.mkdir(parents=True, exist_ok=True)
-    overlay(frame.size, frame.geometry, points).save(str(output) + ".geometry.png")
-    values = (sampling_map(models, frame) * 85).round().clip(0, 255).astype(np.uint8)
-    Image.fromarray(values).save(str(output) + ".density.png")
+    if not metadata_only:
+        overlay(frame.size, frame.geometry, points).save(str(output) + ".geometry.png")
+        values = (sampling_map(models, frame) * 85).round().clip(0, 255).astype(np.uint8)
+        Image.fromarray(values).save(str(output) + ".density.png")
     target = Path(str(output) + ".json")
     mode = (
         "compatible"
-        if frame.version in COMPATIBLE
+        if frame.profile in COMPATIBLE
         else "dense"
-        if frame.version == DENSE
+        if frame.profile == DENSE
         else "sparse"
     )
     fields = {
@@ -65,14 +68,11 @@ def inspect(models: Models, frame: Picture, budget: int, output: Path) -> Path:
         "mode": mode,
         "coords": list(iter_people(frame.geometry)),
         "sparse": points,
-        "controls": len(frame.controls),
-        "vq": frame.indices.numel(),
-        "calibration": len(frame.calibration),
+        "vq_payload": len(frame.tokens.data),
+        "vq_shape": frame.tokens.shape,
+        "vq_mode": "rans" if frame.tokens.compressed else "raw",
         "grid": frame.grid,
-        "appearance": len(frame.appearance),
-        "markers": len(frame.anchors),
-        "evidence": len(frame.evidence),
-        "padding": frame.padding,
+        **frame.allocation(),
         "body": CAPACITY[budget],
     }
     write_json(target, fields)
