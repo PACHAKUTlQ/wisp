@@ -44,6 +44,3 @@ torchvision = [
 name = "pytorch-cu132"
 url = "https://download.pytorch.org/whl/cu132"
 explicit = true
-
-[tool.ty.src]
-include = ["src", "migrate.py"]
