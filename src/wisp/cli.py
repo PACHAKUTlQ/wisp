@@ -50,6 +50,14 @@ def parser() -> argparse.ArgumentParser:
         metavar=("LHQ", "FLOOD", "WILDFIRE"),
     )
     cache.add_argument("--validation-limit", type=int, help="Maximum validation images per source.")
+    cache.add_argument(
+        "--shard",
+        type=int,
+        nargs=2,
+        metavar=("INDEX", "COUNT"),
+        default=(0, 1),
+        help="Process one zero-based shard of an initialized cache run.",
+    )
     entropy = commands.add_parser("train-entropy", help="Fit the checkerboard model from cache.")
     entropy.add_argument("run")
     entropy.add_argument("--epochs", type=int, default=12)
@@ -197,6 +205,8 @@ def dispatch(config: Config, args: argparse.Namespace) -> Path | str:
                 dataset=args.dataset,
                 counts=args.counts,
                 validation_limit=args.validation_limit,
+                shard_index=args.shard[0],
+                shard_count=args.shard[1],
             )
         case "train-entropy":
             from wisp.training.entropy import train_entropy

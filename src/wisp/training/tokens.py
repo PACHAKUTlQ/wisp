@@ -111,13 +111,21 @@ def cache_tokens(
     dataset: Path | None,
     counts: Sequence[int],
     validation_limit: int | None,
+    shard_index: int = 0,
+    shard_count: int = 1,
 ) -> Path:
-    """Snapshot the image models and split, then resume at the first missing image cache."""
+    """Cache a deterministic partition of the selected images, skipping completed grids."""
 
     invalid_limit = validation_limit is not None and validation_limit < 1
     if min(counts) < 0 or not sum(counts) or invalid_limit:
         raise ValueError("Expected training counts and a positive validation limit.")
+    if not 0 <= shard_index < shard_count:
+        raise ValueError("Expected 0 <= shard index < shard count.")
+
     output = config.run(run)
+    if shard_count > 1 and not (output / "settings.json").is_file():
+        raise ValueError("Initialize the cache run once before starting parallel shards.")
+
     manifest = dataset or config.assets / "datasets/field/manifest.csv"
     options = {
         "mode": "entropy",
@@ -147,12 +155,22 @@ def cache_tokens(
         write_json(settings, options)
 
     data = FieldDataset.load(Models(config, run), selection)
-    for index, sample in enumerate(data.images, 1):
-        path = output / "tokens" / f"{sample.id}.csv"
-        if not path.is_file():
-            cache_image(data, sample, path)
-        if index % 25 == 0 or index == len(data.images):
-            print(f"Cached {index}/{len(data.images)} images", flush=True)
+    samples = list(data.images)[shard_index::shard_count]
+    pending = [
+        sample for sample in samples if not (output / "tokens" / f"{sample.id}.csv").is_file()
+    ]
+    completed = len(samples) - len(pending)
+    prefix = f"[{shard_index + 1}/{shard_count}]"
+
+    print(
+        f"{prefix} Cached {completed}/{len(samples)} images, {len(pending)} remaining",
+        flush=True,
+    )
+
+    for index, sample in enumerate(pending, completed + 1):
+        cache_image(data, sample, output / "tokens" / f"{sample.id}.csv")
+        if index % 25 == 0 or index == len(samples):
+            print(f"{prefix} Cached {index}/{len(samples)} images", flush=True)
 
     return selection
 
