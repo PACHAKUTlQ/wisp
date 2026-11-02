@@ -5,16 +5,20 @@ from typing import Literal
 
 import torch
 
-from wisp.coding.analysis import generate
-from wisp.coding.codec import Codec, choose
+from wisp.coding.analysis import generate, redraw
+from wisp.coding.codec import Codec, choose_scene
 from wisp.coding.framing import CAPACITY, pack
 from wisp.coding.packet import Packet
 from wisp.config import Config
+from wisp.device import DEVICE
 from wisp.image import resize, tensor, to_image
 from wisp.io import write_rows
 from wisp.training.data import FieldDataset
+from wisp.training.tokens import examples
+from wisp.types import Baseline
 
-from .metrics import directional, grad, metrics, unmatched
+from .metrics import directional, grad, metrics, residual_metrics, unmatched
+from .perceptual import Distance
 
 type EvaluationSplit = Literal["validation", "test"]
 
@@ -28,13 +32,17 @@ def validate(
     split: EvaluationSplit = "validation",
     source: str | None = None,
     limit: int | None = None,
+    cached: bool = False,
 ) -> Path:
     """Evaluate an experiment on its fixed holdout across all supported packet budgets."""
 
     output = config.run(run)
     codec = Codec(config, run)
     models = codec.models
-    data = FieldDataset.load(models, output / "dataset.csv")
+    if cached and (not feedback or split != "validation"):
+        raise ValueError("Cached grids are available for validation feedback only.")
+    manifest = output / ("subset.csv" if cached else "dataset.csv")
+    data = FieldDataset.load(models, manifest)
     samples = data.images.select(split, source=source)
 
     if limit is not None:
@@ -47,8 +55,12 @@ def validate(
 
     mode = "feedback" if feedback else "preview"
     folder = output / "evaluation" / split / mode
-    if feedback and config.vq != "auto":
-        folder = folder / config.vq
+    if feedback:
+        folder = folder / ("cached" if cached else "live") / config.vq / config.transform
+    cache = (
+        {(e.sample.id, e.budget): e for e in examples(config, run, "validation")} if cached else {}
+    )
+    distance = Distance(config.assets / "models") if feedback else None
     records: list[dict[str, object]] = []
 
     for index, sample in enumerate(samples, start=1):
@@ -56,35 +68,42 @@ def validate(
         frame = data.image(key, 512)
         reference = resize(frame)
         original = grad(reference)
-        detections = data.poses(key)
+        detections = [] if cached else data.poses(key)
+        features = distance.feat(reference) if distance else []
         pixels = reference.width * reference.height
 
         for budget in CAPACITY:
-            draft = generate(
-                models,
-                frame,
-                budget,
-                detections,
-                config.passes if feedback else 0,
-            )
-            image = to_image(draft.preview)
+            changes: int | None = None
+            scene: Baseline
+            if cached:
+                item = cache[key, budget]
+                side = item.side
+                indices = item.raw.decode(side, None).to(DEVICE)
+                preview = redraw(models, indices, side.size, side.geometry, side.controls)
+                scene = indices, preview, side.geometry, side.controls
+            else:
+                passes = config.passes if feedback else 0
+                draft = generate(models, frame, budget, detections, passes)
+                scene = draft.indices, draft.preview, draft.geometry, draft.controls
+                if feedback:
+                    changes = draft.changes
+
             packet_bytes: int | None = None
             packet: Packet | None = None
-            changes: int | None = None
-
             if feedback:
-                candidate = choose(models, tensor(reference), budget, draft)
+                body = choose_scene(models, tensor(reference), budget, scene).body
                 session = (int(key[:12], 16) << 16) | budget
-                packet = Packet.parse(candidate.body)
-                wire = pack(candidate.body, budget, session)
+                packet = Packet.parse(body)
+                wire = pack(body, budget, session)
                 packet_bytes = len(wire)
                 image = codec.decode(wire, session, budget=budget).image
-                changes = draft.changes
 
                 destination = folder / str(budget)
                 destination.mkdir(parents=True, exist_ok=True)
                 (destination / f"{key}.wire").write_bytes(wire)
                 image.save(destination / f"{key}.png")
+            else:
+                image = to_image(scene[1])
 
             quality = metrics(reference, image)
             received = grad(image)
@@ -110,7 +129,11 @@ def validate(
                     **(
                         packet.allocation()
                         if packet
-                        else {"vq": None, "vq_tokens": draft.indices.numel()}
+                        else {"vq": None, "vq_tokens": scene[0].numel()}
+                    ),
+                    **residual_metrics(reference, image),
+                    "lpips": (
+                        distance.distance(features, distance.feat(image)) if distance else None
                     ),
                     "ssim": quality["ssim"],
                     "psnr": quality["psnr"],

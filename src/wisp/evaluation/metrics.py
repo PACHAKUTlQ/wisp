@@ -8,6 +8,7 @@ from PIL import Image
 from scipy.ndimage import gaussian_filter as gf
 from scipy.ndimage import maximum_filter
 
+from wisp.coding.transform import low_energy
 from wisp.types import Box, FloatArray, Gradients, Scores
 
 
@@ -27,6 +28,23 @@ def similarity_map(a: FloatArray, b: FloatArray) -> FloatArray:
         * (2 * p + 58.5225)
         / ((x * x + y * y + 6.5025) * (ga(a * a) + ga(b * b) - x * x - y * y + 58.5225))
     )
+
+
+def residual_metrics(original: Image.Image, decoded: Image.Image) -> Scores:
+    """Measure full-range Y and mean Cb/Cr MSE and low-band RGB error in byte units."""
+
+    error = np.asarray(original, dtype=np.float64) - np.asarray(decoded, dtype=np.float64)
+    y = error @ np.array([0.299, 0.587, 0.114])
+    cb = (error[..., 2] - y) / 1.772
+    cr = (error[..., 0] - y) / 1.402
+    energy = low_energy(error)
+
+    return {
+        "luma_mse": float(np.mean(y**2)),
+        "chroma_mse": float(np.mean(cb**2 + cr**2) / 2),
+        "lf_energy": energy,
+        "lf_mse": energy / error.size,
+    }
 
 
 def metrics(original: Image.Image, decoded: Image.Image) -> Scores:

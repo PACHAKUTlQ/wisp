@@ -22,7 +22,7 @@ from wisp.training.data import Dataset, Job
 from wisp.types import Box, Shape
 
 from .archive import Entry, schedule
-from .metrics import directional, grad, measure, metrics, unmatched
+from .metrics import directional, grad, measure, metrics, residual_metrics, unmatched
 from .perceptual import Distance
 
 type Record = dict[str, int | str | float]
@@ -129,6 +129,7 @@ class Evaluator:
             "job": receipt.session,
             "bytes": len(wire_data),
             **packet.allocation(),
+            **residual_metrics(ref, image),
             "strict": int(self.nature[key]["strict"]),
         }
         if self.archive:
@@ -166,6 +167,12 @@ def summarize(records: list[Record]) -> dict[int, dict[str, float]]:
             "vq_saved_per_packet": statistics.mean(int(r["vq_saved"]) for r in group),
             "entropy_fraction": statistics.mean(int(r["vq_compressed"]) for r in group),
             "padding_per_packet": statistics.mean(int(r["padding"]) for r in group),
+            "transform_per_packet": statistics.fmean(int(r["transform"]) for r in group),
+            "transform_fraction": statistics.fmean(int(r["transform"]) > 0 for r in group),
+            **{
+                name: statistics.fmean(float(r[name]) for r in group)
+                for name in ("luma_mse", "chroma_mse", "lf_energy", "lf_mse")
+            },
         }
         for flag in ("strict", "same_rgb", "same_wire"):
             if flag in group[0]:
