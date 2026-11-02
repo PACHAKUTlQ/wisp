@@ -20,6 +20,9 @@ DENSE = 0xE7
 COMPATIBLE = range(0xB0, 0xC0)
 COMPRESSED = {SPARSE: 0xE8, DENSE: 0xE9}
 PROFILES = {version: profile for profile, version in COMPRESSED.items()}
+EXTENDED = {SPARSE: 0xEA, DENSE: 0xEB, 0xE8: 0xEC, 0xE9: 0xED}
+ORIGINAL = {extended: version for version, extended in EXTENDED.items()}
+TRANSFORM = struct.Struct(">H")
 PREFIX = struct.Struct(">7B")
 SPARSE_FIELDS = struct.Struct(">2B")
 DENSE_FIELDS = struct.Struct(">3B")
@@ -51,12 +54,18 @@ class Packet:
     actions: tuple[int, ...] = ()
     padding: int = 0
     uses_actions: bool = False
+    transform: bytes = b""
+    after_blend: bool = False
 
     @property
     def version(self) -> int:
-        """Encode the correction profile and VQ representation in one version byte."""
+        """Signal the profile, VQ coding and optional transform field."""
 
-        return COMPRESSED[self.profile] if self.tokens.compressed else self.profile
+        version = COMPRESSED[self.profile] if self.tokens.compressed else self.profile
+        if self.transform and version not in EXTENDED:
+            raise ValueError("This profile cannot carry a transform.")
+
+        return EXTENDED[version] if self.transform else version
 
     @property
     def mode(self) -> int:
@@ -80,6 +89,8 @@ class Packet:
             "vq_compressed": int(self.tokens.compressed),
             "calibration": len(self.calibration),
             "appearance": len(self.appearance),
+            "transform": TRANSFORM.size + len(self.transform) if self.transform else 0,
+            "transform_post": int(self.after_blend),
             "markers": len(self.anchors),
             "patches": 3 * len(self.patches),
             "actions": 2 * len(self.actions),
@@ -113,6 +124,9 @@ class Packet:
                 else 128 + len(self.evidence) // 4
             )
             suffix = SPARSE_FIELDS.pack(len(self.patches), count)
+        descriptor = b""
+        if self.transform:
+            descriptor = TRANSFORM.pack((len(self.transform) << 1) | int(self.after_blend))
         body = b"".join(
             (
                 prefix,
@@ -122,6 +136,8 @@ class Packet:
                 self.tokens.to_bytes(),
                 self.calibration,
                 self.appearance,
+                descriptor,
+                self.transform,
                 self.anchors,
                 b"".join(code.to_bytes(3, "big") for code in self.patches),
                 b"".join(code.to_bytes(2, "big") for code in self.actions),
@@ -151,6 +167,8 @@ class Packet:
             return body[start:offset]
 
         version, width, height, cols, rows, people, marks = PREFIX.unpack(take(PREFIX.size))
+        extended = version in ORIGINAL
+        version = ORIGINAL.get(version, version)
         profile = PROFILES.get(version, version)
         if profile not in (*COMPATIBLE, SPARSE, DENSE):
             raise ValueError("Unknown image profile.")
@@ -190,6 +208,14 @@ class Packet:
         tokens = TokenStream((rows, cols), take(length), compressed)
         calibration = take(calibration_bytes)
         look = take(4 * people)
+        transform = b""
+        after_blend = False
+        if extended:
+            (descriptor,) = TRANSFORM.unpack(take(TRANSFORM.size))
+            if descriptor >> 1 < 2:
+                raise ValueError("Invalid transform length.")
+            transform = take(descriptor >> 1)
+            after_blend = bool(descriptor & 1)
         anchors = take(4 * marks)
         shapes = tuple(int.from_bytes(take(3), "big") for _ in range(patches))
         words = tuple(v for (v,) in struct.iter_unpack(">H", take(2 * actions)))
@@ -212,6 +238,8 @@ class Packet:
             words,
             len(body) - offset,
             uses_actions,
+            transform,
+            after_blend,
         )
 
 
