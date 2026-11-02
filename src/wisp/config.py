@@ -61,6 +61,7 @@ class Config:
     passes: int = 2
     contour_share: float = 0.36
     vq: Literal["auto", "raw", "isolate"] = "auto"
+    transform: Literal["auto", "off", "pre", "post", "saved"] = "auto"
 
     @classmethod
     def load(cls, path: Path = Path("config.json")) -> Config:
@@ -77,14 +78,20 @@ class Config:
 
         if config.vq not in ("auto", "raw", "isolate"):
             raise ValueError("Unknown VQ allocation mode.")
+
+        if config.transform not in ("auto", "off", "pre", "post", "saved"):
+            raise ValueError("Unknown transform mode.")
+
         if config.assets.is_relative_to(config.runs) or config.runs.is_relative_to(config.assets):
             raise ValueError("Asset and run directories must be separate.")
+
         if (
             type(config.budget) is not int
             or config.budget not in CAPACITY
             or not 0 < config.contour_share <= 1
         ):
             raise ValueError("Invalid budget or contour share.")
+
         if (
             type(config.threads) is not int
             or config.threads < 1
