@@ -28,6 +28,11 @@ def parser() -> argparse.ArgumentParser:
         choices=("auto", "raw", "isolate"),
         help="Use recovered bytes, send raw indices, or keep recovered bytes as padding.",
     )
+    root.add_argument(
+        "--transform",
+        choices=("auto", "off", "pre", "post", "saved"),
+        help="Select transform placement or spend only the recovered VQ bytes.",
+    )
     root.set_defaults(dataset=None, limit=None, run=None, compatible=False)
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="Check all migrated assets and archived packets.")
@@ -108,6 +113,10 @@ def parser() -> argparse.ArgumentParser:
         validation.add_argument("--split", choices=("validation", "test"), default="validation")
         validation.add_argument("--source")
         validation.add_argument("--limit", type=int, help="Maximum number of images.")
+        if name == "feedback":
+            validation.add_argument(
+                "--cached", action="store_true", help="Replay the entropy validation grids."
+            )
     for name in ("archive", "compare"):
         evaluation = commands.add_parser(
             name,
@@ -238,6 +247,7 @@ def dispatch(config: Config, args: argparse.Namespace) -> Path | str:
                 split=args.split,
                 source=args.source,
                 limit=args.limit,
+                cached=args.command == "feedback" and args.cached,
             )
         case "archive" | "compare":
             from wisp.evaluation.comparison import compare
@@ -267,6 +277,8 @@ def main() -> None:
         config = Config.load(args.config)
         if args.vq is not None:
             config = replace(config, vq=args.vq)
+        if args.transform is not None:
+            config = replace(config, transform=args.transform)
         device = args.device
         if args.command in {"check", "pairs", "archive", "rate"}:
             device = "cpu"
